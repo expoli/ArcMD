@@ -45,6 +45,7 @@ type pluginState struct {
 	cfg                    *plugin.ConfigStore
 	instances              map[string]plugin.Instance
 	stops                  map[string]context.CancelFunc // ends the last command of a plugin, should it still run
+	instanceEpochs         map[string]*pluginInstanceEpoch
 	startInstance          func(p *plugin.Installed) (plugin.Instance, error)
 	cachedConfigs          map[string]map[string]any
 	httpClient             *http.Client
@@ -57,6 +58,7 @@ type pluginState struct {
 	enabledBufs map[string]*bool
 	install     pluginInstallState
 	settings    pluginSettingsState
+	preview     pluginPreviewState
 	sheet       pluginSheetState
 
 	catalogRevision    uint64
@@ -77,6 +79,21 @@ type pluginState struct {
 
 	pickFile func(done func(path string))
 	pickDir  func(done func(path string))
+}
+
+// pluginInstanceEpoch identifies a host-managed lifetime without comparing Instance
+// values, which may contain maps or functions. It must have nonzero size so distinct
+// live tokens have distinct addresses.
+type pluginInstanceEpoch struct{ marker byte }
+
+func (a *App) pluginInstanceEpoch(id string) *pluginInstanceEpoch {
+	if a.pluginsUI.instanceEpochs == nil {
+		a.pluginsUI.instanceEpochs = map[string]*pluginInstanceEpoch{}
+	}
+	if a.pluginsUI.instanceEpochs[id] == nil {
+		a.pluginsUI.instanceEpochs[id] = &pluginInstanceEpoch{}
+	}
+	return a.pluginsUI.instanceEpochs[id]
 }
 
 type pendingPullInfo struct {
@@ -192,6 +209,7 @@ func (a *App) initPlugins() {
 	dataDir := filepath.Join(a.cfg.ConfigDir, "plugins-data")
 	a.pluginsUI.cfg = &plugin.ConfigStore{Dir: dataDir}
 	a.pluginsUI.instances = map[string]plugin.Instance{}
+	a.pluginsUI.instanceEpochs = nil
 	a.pluginsUI.cachedConfigs = map[string]map[string]any{}
 	a.pluginsUI.status = map[string]*pluginRunState{}
 	a.pluginsUI.enabledBufs = map[string]*bool{}
@@ -226,6 +244,8 @@ func (a *App) ensureWASMHost() (*plugin.WASMHost, error) {
 }
 
 func (a *App) closePlugins() {
+	a.pluginsUI.instanceEpochs = nil
+	a.pluginsUI.preview = pluginPreviewState{}
 	if a.pluginsUI.runCancel != nil {
 		a.pluginsUI.runCancel()
 		a.pluginsUI.runCancel = nil
@@ -296,6 +316,11 @@ func (a *App) closePluginInstance(id string) {
 	if stop := a.pluginsUI.stops[id]; stop != nil {
 		stop()
 	}
+	delete(a.pluginsUI.instanceEpochs, id)
+	if p := a.pluginsUI.preview.installed; p != nil && p.Manifest.ID == id {
+		a.pluginsUI.preview = pluginPreviewState{}
+		a.modelChanged()
+	}
 	if inst, ok := a.pluginsUI.instances[id]; ok {
 		_ = inst.Close()
 		delete(a.pluginsUI.instances, id)
@@ -338,6 +363,8 @@ func (a *App) ensurePluginInstance(p *plugin.Installed) (plugin.Instance, error)
 		a.pluginsUI.instances = map[string]plugin.Instance{}
 	}
 	a.pluginsUI.instances[p.Manifest.ID] = inst
+	delete(a.pluginsUI.instanceEpochs, p.Manifest.ID)
+	a.pluginInstanceEpoch(p.Manifest.ID)
 	return inst, nil
 }
 
@@ -363,7 +390,7 @@ func (a *App) pluginConfig(p *plugin.Installed) map[string]any {
 }
 
 func (a *App) pluginModalOpen() bool {
-	return a.pluginsUI.install.open || a.pluginsUI.settings.open || a.pluginsUI.sheet.open
+	return a.pluginsUI.install.open || a.pluginsUI.settings.open || a.pluginsUI.sheet.open || a.pluginsUI.preview.open
 }
 
 func pluginIconSVG(name string) *ui.SVG {
@@ -460,8 +487,10 @@ func pluginPermissionLabel(perm plugin.Permission) string {
 		return i18n.T("访问网络")
 	case plugin.PermSecrets:
 		return i18n.T("在本机凭据目录读写密码与密钥")
+	case plugin.PermClipboardWrite:
+		return i18n.T("写入系统剪贴板")
 	case plugin.PermUIPanel:
-		return i18n.T("在界面中显示扩展面板")
+		return i18n.T("显示面板和预览，导出文件需确认")
 	default:
 		if desc, ok := plugin.Permissions[perm]; ok {
 			return i18n.T(desc)
@@ -1357,7 +1386,7 @@ func (a *App) openPluginSettings(id string) {
 					ss.secretSuffix[f.ID] = lastRunes(string(raw), 4)
 				}
 			}
-		case "string", "select":
+		case "string", "textarea", "select":
 			s := fmt.Sprint(vals[f.ID])
 			if vals[f.ID] == nil {
 				s = ""
@@ -1407,7 +1436,7 @@ func (a *App) savePluginSettings() bool {
 	}
 	for _, f := range p.Manifest.Contributes.Settings {
 		switch f.Type {
-		case "string", "select":
+		case "string", "textarea", "select":
 			if ptr := ss.strBufs[f.ID]; ptr != nil {
 				ss.values[f.ID] = *ptr
 			}
@@ -1881,6 +1910,22 @@ func (a *App) pluginSettingRow(f plugin.SettingField) {
 			})
 		})
 
+	case "textarea":
+		ptr := ss.strBufs[f.ID]
+		if ptr == nil {
+			value := ""
+			ptr = &value
+			ss.strBufs[f.ID] = ptr
+		}
+		ui.Column().Key("fld-"+f.ID).Style(style.Padding(10, 12), style.Gap(6)).Children(func() {
+			ui.Text(label)
+			if note != "" {
+				ui.Text(note)
+			}
+			draft := ui.NewSignal(*ptr)
+			ui.TextArea(draft).Lines(4, 8).Placeholder(i18n.T(f.Placeholder)).Label(label).OnChange(func() { *ptr = draft.Peek(); a.savePluginSettings() })
+		})
+
 	case "string":
 		ptr := ss.strBufs[f.ID]
 		if ptr == nil {
@@ -2101,6 +2146,10 @@ func (a *App) editorPluginMenuItems(hasSelection bool, run func(func())) []edito
 }
 
 func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[string]any, quiet bool) {
+	a.runPluginCommandContext(p, cmdID, args, quiet, nil)
+}
+
+func (a *App) runPluginCommandContext(p *plugin.Installed, cmdID string, args map[string]any, quiet bool, snapshot *plugin.Request, capturedSpaces ...[]plugin.SpaceSnapshot) {
 	if p == nil || p.Manifest == nil {
 		return
 	}
@@ -2188,6 +2237,11 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 		}
 	}
 
+	if snapshot != nil {
+		req.ActiveSpace = snapshot.ActiveSpace
+		req.Document = snapshot.Document
+	}
+
 	var snapshots []plugin.SpaceSnapshot
 	begun := map[string]syncedFolder{} // the folders of the spaces when the sync began
 	stateDir, copied := "", &copiedTexts{}
@@ -2237,6 +2291,9 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 				return nil
 			}
 		}
+	}
+	if len(capturedSpaces) > 0 {
+		snapshots = capturedSpaces[0]
 	}
 	dirty := map[plugin.SpaceFileKey]bool{}
 	for _, d := range a.residentDocuments() {
@@ -2291,7 +2348,9 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 		plain = cloudReason
 	}
 	discoveryGen := a.pluginsUI.settings.remoteSpacesGen
+	instanceEpoch := a.pluginInstanceEpoch(p.Manifest.ID)
 	finish := func(resp *plugin.Response, err error) {
+		defer a.modelChanged()
 		if moved := spaceSvc.Moved(); moved != nil && err == nil && (resp == nil || !strings.HasPrefix(resp.Status, "同步失败")) {
 			// The plugin may go on with the files of other spaces.
 			said := "同步失败：" + moved.Error()
@@ -2324,6 +2383,12 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 			}
 		}
 		showDiscovery := p.Manifest.ID == cloudSyncPluginID && cmdID == "test-connection" && a.cloudDiscoveryCurrent(discoveryGen)
+		if err == nil && a.pluginsUI.instanceEpochs[p.Manifest.ID] == instanceEpoch && p.Enabled {
+			err = a.applyPluginRichResponse(p, req, resp)
+			if err == nil && resp != nil && (resp.Preview != nil || len(resp.Files) > 0) {
+				a.pluginsUI.preview.spaces = snapshots
+			}
+		}
 		if err != nil {
 			if isCloudSync { // what came before it broke off is not new to the next sync
 				a.numberApart(spaceSvc)

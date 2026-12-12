@@ -90,9 +90,14 @@ code units of the editor's plain text, and the pre-sliced `selectionText` when
   non-overlapping, and start and end on Unicode code point boundaries.
   Returning unchanged text preserves its formatting and document structure.
 - `markdown` — shown in a sheet for a command or panel (`pluginMarkdownView`);
+- `preview` — a native parameter form and host-sanitized HTML preview (`ui:panel`);
+- `clipboard` — HTML and/or plain text copied through the host (`clipboard:write`);
+- `files` — bounded file outputs saved to a user-selected location (`ui:panel`);
 - `toast` — a short notification message;
 - `status` — an optional short status line surfaced on the plugin card.
 - For Cloud Sync's `sync-now`, `data.syncedSpaceIds` lists local space IDs whose file sync completed, including when another space or the shared index update failed. An empty array reports zero completed spaces. When an older plugin omits this field, a failed batch pull keeps all spaces whose individual result is unknown.
+
+See [插件富内容输出](plugin-rich-output.md) for the preview, clipboard and file schemas, limits, safety rules and validation commands.
 
 This keeps every plugin consistent with the Arc/Zen look, accessible, and
 unable to spoof ArcMD's own UI. Streaming (an AI reply arriving token by
