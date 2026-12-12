@@ -17,6 +17,32 @@ marketplace or install locally; a plugin may also give the agent tools of its ow
 This keeps the core small, lets features ship on their own schedule, and lets
 users choose what code, and which providers, touch their notes.
 
+## Selecting a catalog
+
+The Plugins page accepts one HTTPS index URL, saves it in `prefs.json` as
+`pluginRegistryURL`, and can restore the official default (an empty saved value).
+The CLI and GUI use the same source:
+
+```sh
+arcmd plugin:registry url=https://github.com/expoli/arcmd-plugins/releases/download/catalog/index.json
+arcmd plugin:registry json
+arcmd plugin:registry reset
+arcmd plugin:install source=dev.arcmd.publisher
+arcmd plugin:update check
+```
+
+Precedence is test override, `ARCMD_PLUGIN_REGISTRY`, saved preference, then the
+official catalog. The UI explains when the environment overrides the saved URL.
+HTTP URLs, missing hosts, userinfo, and fragments are rejected. Changing catalogs
+clears cached listings and queued updates; downloads from the previous catalog
+cannot commit afterwards. HTTPS, package hashes, manifest checks, and confirmation
+for additional permissions still apply to community plugins.
+
+Publisher plugins using rich-output (preview, clipboard, and file export) still
+require this fork's host support; configuring a catalog alone does not add those
+capabilities to upstream ArcMD. The fork retains version 0.8.4; identify its host
+capabilities by its source commit as well as its version.
+
 ## A plugin
 
 A plugin is a folder (distributed as a zip) with `arcmd-plugin.json` at its
