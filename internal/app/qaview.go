@@ -81,7 +81,7 @@ func (a *App) qaResizeHandle(panel func() float32) {
 	bounds := func() (float32, float32) {
 		var docked float32
 		if !a.library.open && !a.folded() && !a.focus {
-			docked = sidebarWidth
+			docked = a.sidebarPaneWidth()
 		}
 		return a.qaWidthBounds(c.Size().Get().Width, docked)
 	}

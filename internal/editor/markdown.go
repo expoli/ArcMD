@@ -40,7 +40,9 @@ type parsedMarkdown struct {
 // semantic HTML extensions) to the native document tree. The original text is
 // retained in ImportSource so unedited blocks preserve their author formatting.
 func ImportMarkdown(source string) *document.Document {
-	return parseMarkdownSourceMode(source, false, false).doc
+	doc := parseMarkdownSource(source).doc
+	doc.RestoreLegacyChapterHeadings()
+	return doc
 }
 
 // ExtractMarkdownText extracts plain block text and the page icon for search
@@ -80,7 +82,9 @@ func parseMarkdownSource(source string) parsedMarkdown {
 }
 
 func parseMarkdownWithSpans(source string) parsedMarkdown {
-	return parseMarkdownSourceMode(source, false, true)
+	parsed := parseMarkdownSourceMode(source, false, true)
+	parsed.doc.RestoreLegacyChapterHeadings()
+	return parsed
 }
 
 func parseMarkdownSourceMode(source string, forSearch, captureSpans bool) parsedMarkdown {
@@ -228,7 +232,7 @@ func parseMarkdownSourceMode(source string, forSearch, captureSpans bool) parsed
 					b.Comments = nil
 				}
 			case parser.Quote:
-				children := blocks(index, "quote", indent)
+				children := blocks(index, "paragraph", indent)
 				if color, emoji, align, ok := alertMetadata(children); ok {
 					for _, child := range children {
 						if len(child.Children) > 0 || (child.Kind != "quote" && child.Kind != "paragraph") {
@@ -248,30 +252,31 @@ func parseMarkdownSourceMode(source string, forSearch, captureSpans bool) parsed
 							children = children[1:]
 						}
 					}
+				} else {
+					children = quotedBlocks(children, b.ID, indent)
 				}
+				resolvedEnd, spanOK := resolveContainerSpanEnd(parsed, index, node.End)
 				if blockSpans != nil {
 					for _, child := range children {
 						if sp, ok := blockSpans[child]; ok {
 							sp[0] = expandQuoteLineStart(text, node.Start, sp[0])
 							blockSpans[child] = sp
-						} else {
-							recordSpan(child, node.Start, node.End)
+						} else if spanOK {
+							recordSpan(child, node.Start, resolvedEnd)
 						}
 					}
 				}
 				out = append(out, children...)
-				if !forSearch && parent == 0 && len(out) > startCount {
-					if resolvedEnd, ok := resolveContainerSpanEnd(parsed, index, node.End); ok {
-						for k := startCount; k < len(out); k++ {
-							s, e := -1, -1
-							if k == startCount {
-								s = node.Start
-							}
-							if k == len(out)-1 {
-								e = resolvedEnd
-							}
-							topSpans = append(topSpans, rawSpan{out[k], s, e})
+				if !forSearch && parent == 0 && spanOK {
+					for k := startCount; k < len(out); k++ {
+						s, e := -1, -1
+						if k == startCount {
+							s = node.Start
 						}
+						if k == len(out)-1 {
+							e = resolvedEnd
+						}
+						topSpans = append(topSpans, rawSpan{out[k], s, e})
 					}
 				}
 				continue
@@ -335,6 +340,12 @@ func parseMarkdownSourceMode(source string, forSearch, captureSpans bool) parsed
 					// The last source item can be empty and therefore absent from out.
 					tailItem = document.ListPlacement{Depth: d, Item: it.Next == item+1}
 					children := blocks(item, itemKind, d)
+					if len(children) > 0 && children[0].Kind == "blockquote" {
+						// A quote opening an item still needs the outer list marker.
+						marker := &document.Block{ID: nextID(), Kind: itemKind, Indent: d}
+						recordSpan(marker, it.Start, parsed.Block(item+1).Start)
+						children = slices.Insert(children, 0, marker)
+					}
 					if blockSpans != nil && len(children) > 0 {
 						if sp, ok := blockSpans[children[0]]; ok {
 							if it.Start <= sp[0] && it.Start >= 0 && sp[0] <= len(text) && !strings.ContainsRune(text[it.Start:sp[0]], '\n') {
@@ -356,7 +367,7 @@ func parseMarkdownSourceMode(source string, forSearch, captureSpans bool) parsed
 							if !forSearch {
 								child.MapList = &document.ListPlacement{Depth: d}
 							}
-							if child.Kind == "math" || child.Kind == "paragraph" {
+							if child.Kind == "math" || child.Kind == "paragraph" || child.Kind == "blockquote" {
 								child.Indent = min(12, d+1)
 							}
 						}
@@ -3598,6 +3609,10 @@ func renderSingleMarkdownItem(blocks []*document.Block, i int, numberedSeq, list
 		if align != "" || b.Background != "" {
 			text = formatBlockWrapperOpen(align, b.Indent, b.Background) + "\n\n" + text + "\n\n</div>"
 		}
+	case "blockquote":
+		body := strings.TrimSuffix(renderMarkdownBlockList(b.Children), "\n")
+		text = "> " + strings.ReplaceAll(body, "\n", "\n> ")
+		isList = padCols > 0
 	case "callout":
 		prefix := ""
 		if b.Emoji != "" || align != "" {
@@ -4253,6 +4268,23 @@ func escapeWikiInner(inner string) string {
 // alertNames are the GitHub alerts that carry callout colors in Markdown.
 var alertNames = map[string]string{"": "NOTE", "green": "TIP", "purple": "IMPORTANT", "yellow": "WARNING", "red": "CAUTION"}
 
+// A quoted list needs a shared parent so its markers, nested items and
+// continuation paragraphs stay editable and serialize inside the same quote.
+func quotedBlocks(children []*document.Block, id string, indent int) []*document.Block {
+	if slices.ContainsFunc(children, func(b *document.Block) bool { return isList(b.Kind) || b.Kind == "blockquote" }) {
+		for _, child := range children {
+			child.Indent = max(0, child.Indent-indent)
+		}
+		return []*document.Block{{ID: id, Kind: "blockquote", Indent: indent, Children: children}}
+	}
+	for _, child := range children {
+		if child.Kind == "paragraph" {
+			child.Kind = "quote"
+		}
+	}
+	return children
+}
+
 // alertMetadata reads a GitHub alert's marker ("[!...]") plus an optional empty
 // <span data-emoji="..." data-align="..."></span> from the start of a quote.
 func alertMetadata(children []*document.Block) (color, emoji, align string, ok bool) {
@@ -4260,7 +4292,7 @@ func alertMetadata(children []*document.Block) (color, emoji, align string, ok b
 		return "", "", "", false
 	}
 	first := children[0]
-	if first.Kind != "quote" || len(first.Children) > 0 {
+	if first.Kind != "paragraph" || len(first.Children) > 0 {
 		return "", "", "", false
 	}
 	text := first.Text()

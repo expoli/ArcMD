@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Ciao1019/ArcMD/internal/cards"
 	model "github.com/Ciao1019/ArcMD/internal/document"
 	"github.com/Ciao1019/ArcMD/internal/editor"
 	"github.com/Ciao1019/ArcMD/internal/fuzzy"
@@ -646,6 +647,9 @@ func noteSectionURL(raw string, targetSpace *space.Space, targetRel string, host
 	if !ok {
 		return raw
 	}
+	if wiki.IsCardEmbedRef(raw) && targetSpace == hostSpace {
+		return cards.EmbedRef(targetRel)
+	}
 	if !vault.IsMarkdown(target) && strings.EqualFold(path.Ext(targetRel), ".md") {
 		stripped := strings.TrimSuffix(targetRel, path.Ext(targetRel))
 		if _, _, valid := wiki.ParseSectionRef(stripped + "#h"); valid {
@@ -657,7 +661,10 @@ func noteSectionURL(raw string, targetSpace *space.Space, targetRel string, host
 	} else {
 		targetRel = path.Base(targetRel)
 	}
-	_, suffix, _ := strings.Cut(raw, "#")
+	_, suffix, hasSuffix := strings.Cut(raw, "#")
+	if !hasSuffix {
+		return targetRel
+	}
 	return targetRel + "#" + suffix
 }
 
@@ -673,9 +680,12 @@ func (a *App) rebaseNoteSection(raw string, src *space.Space, hostRel string, ds
 }
 
 func (a *App) noteSectionBeforeMove(source *document, raw string, move noteSectionMove, spaceDocs func(*space.Space) []vault.Doc) (*space.Space, string, bool) {
-	target, _, ok := wiki.ParseSectionRef(raw)
+	target, heading, ok := wiki.ParseSectionRef(raw)
 	if !ok {
 		return nil, "", false
+	}
+	if heading == "" {
+		target = "/" + strings.TrimPrefix(target, "/")
 	}
 	exists := func(sp *space.Space, rel string) bool {
 		if !isNoteSectionDocument(rel) {
@@ -836,10 +846,10 @@ func (a *App) relinkNoteSectionFiles(move noteSectionMove, skipMoving bool) {
 				continue
 			}
 			if isArcmd {
-				if !strings.Contains(text, "#") || !strings.Contains(text, `"image"`) {
+				if !strings.Contains(text, `"image"`) {
 					continue
 				}
-			} else if !strings.Contains(text, "![[") || !strings.Contains(text, "#") {
+			} else if !strings.Contains(text, "![[") {
 				continue
 			}
 			d := a.openDoc(sp, info.Path, text, false)

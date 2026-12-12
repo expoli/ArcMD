@@ -1018,9 +1018,13 @@ func (h *htmlImporter) walk(n *html.Node, style document.Style) {
 		})
 		return
 	case atom.Blockquote:
+		h.flush()
+		outer := h.blocks
+		h.blocks = nil
 		h.withBg(nodeBg, func() {
-			h.block("quote", 0, func() { h.children(n, style) })
+			h.block("paragraph", 0, func() { h.children(n, style) })
 		})
+		h.blocks = append(outer, quotedBlocks(h.blocks, document.NewID(), h.indent)...)
 		return
 	case atom.Pre:
 		h.flush()

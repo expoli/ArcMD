@@ -259,7 +259,14 @@ func TestCommandBar(t *testing.T) {
 func TestResolveLink(t *testing.T) {
 	a, _ := newTestApp(t)
 	d := openDocument(a.state.ActiveSpace(), "journal/today.md", "", false)
-	for url, want := range map[string]string{"ideas.md": "journal/ideas.md", "../Welcome.arcmd#top": "Welcome.arcmd", "/a/b.md": "a/b.md"} {
+	for url, want := range map[string]string{
+		"ideas.md":                            "journal/ideas.md",
+		"../Welcome.arcmd#top":                "Welcome.arcmd",
+		"/a/b.md":                             "a/b.md",
+		"my%20notes.md":                       "journal/my notes.md",
+		"sub%20dir/%E4%B8%AD%E6%96%87.md#sec": "journal/sub dir/中文.md",
+		`sub\notes.md#part`:                   "journal/sub/notes.md",
+	} {
 		if got, _, ok := d.resolveLink(url); !ok || got != want {
 			t.Errorf("resolveLink(%q) = %q, %v; want %q", url, got, ok, want)
 		}
@@ -267,9 +274,19 @@ func TestResolveLink(t *testing.T) {
 	if _, fragment, ok := d.resolveLink("../Welcome.arcmd#top"); !ok || fragment != "top" {
 		t.Errorf("resolveLink fragment = %q, %v; want top", fragment, ok)
 	}
-	for _, url := range []string{"https://x.dev/a.md", "#h", "image.png", "../../out.md"} {
+	for _, url := range []string{"https://x.dev/a.md", "#h", "image.png", "../../out.md", `\root.md`, `/\share/a.md`, "%5Croot.md", `C:\temp\a.md`, `\\server\share\a.md`} {
 		if got, _, ok := d.resolveLink(url); ok {
 			t.Errorf("resolveLink(%q) = %q, want none", url, got)
+		}
+	}
+	for _, ref := range []string{"", `C:\a.png`, `c:a.png`, `\\server\share\a.png`, "//server/share/a.png", "/etc/passwd", `\Windows\win.ini`, "a\x00b.png", "a\nb.png"} {
+		if got, ok := normalizeRelativeRef(ref); ok {
+			t.Errorf("normalizeRelativeRef(%q) = %q, want false", ref, got)
+		}
+	}
+	for raw, want := range map[string]string{`docs\imgs\banner.png`: "docs/imgs/banner.png", `./docs\a.png`: "./docs/a.png"} {
+		if got, ok := normalizeRelativeRef(raw); !ok || got != want {
+			t.Errorf("normalizeRelativeRef(%q) = (%q, %v), want (%q, true)", raw, got, ok, want)
 		}
 	}
 }

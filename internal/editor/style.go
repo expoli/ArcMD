@@ -46,6 +46,9 @@ type Page struct {
 	Danger, DangerCell                           s.Color
 	// FindMatch marks a find match; FindCurrent the current one.
 	FindMatch, FindCurrent s.Color
+	// CommentFill marks an open comment span, CommentActive the focused one,
+	// and CommentResolved a resolved span when resolved highlights are shown.
+	CommentFill, CommentActive, CommentResolved s.Color
 	// OnMarker is drawn on Marker, as a pin's plus.
 	OnMarker s.Color
 	// Popover is the fill of menus and floating bars.
@@ -190,6 +193,9 @@ func pageOf(p Page, t *ui.Theme) Page {
 	set(&p.OnMarker, t.Background)
 	set(&p.FindMatch, t.Warning.Alpha(.25))
 	set(&p.FindCurrent, t.Warning.Alpha(.6))
+	set(&p.CommentFill, t.Warning.Alpha(.18))
+	set(&p.CommentActive, t.Warning.Alpha(.38))
+	set(&p.CommentResolved, t.Text.Alpha(.08))
 	set(&p.TagFill, t.Accent.Alpha(.1))
 	if p.Tags == ([TagPaletteSize]TagBadge{}) {
 		fb := TagBadge{Fill: p.TagFill, HoverFill: t.Accent.Alpha(.16), Text: t.Accent, Dot: t.Accent}
@@ -357,6 +363,9 @@ func samePage(a, b Page) bool {
 		a.DangerCell == b.DangerCell &&
 		a.FindMatch == b.FindMatch &&
 		a.FindCurrent == b.FindCurrent &&
+		a.CommentFill == b.CommentFill &&
+		a.CommentActive == b.CommentActive &&
+		a.CommentResolved == b.CommentResolved &&
 		a.OnMarker == b.OnMarker &&
 		a.Popover == b.Popover &&
 		a.TagFill == b.TagFill &&

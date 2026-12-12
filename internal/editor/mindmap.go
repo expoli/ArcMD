@@ -485,6 +485,19 @@ func truncateMapBlock(src *document.Block) (preview *document.Block, clipped boo
 		}
 		return p, clipped, moreHint
 
+	case "blockquote", "column":
+		limit := min(len(src.Children), mapMaxColumnBlocks)
+		p := &document.Block{ID: src.ID, Kind: src.Kind, Indent: src.Indent}
+		clipped = len(src.Children) > limit
+		for _, child := range src.Children[:limit] {
+			preview, cut, _ := truncateMapBlock(child)
+			p.Children = append(p.Children, preview)
+			clipped = clipped || cut
+		}
+		if clipped {
+			moreHint = i18n.T("内容较长")
+		}
+		return p, clipped, moreHint
 	case "columns":
 		p := &document.Block{
 			ID:       src.ID,
@@ -493,22 +506,8 @@ func truncateMapBlock(src *document.Block) (preview *document.Block, clipped boo
 			Children: make([]*document.Block, 0, len(src.Children)),
 		}
 		for _, col := range src.Children {
-			colCopy := &document.Block{
-				ID:       col.ID,
-				Kind:     col.Kind,
-				Children: make([]*document.Block, 0, min(len(col.Children), mapMaxColumnBlocks)),
-			}
-			limit := min(len(col.Children), mapMaxColumnBlocks)
-			if len(col.Children) > limit {
-				clipped = true
-			}
-			for ci := 0; ci < limit; ci++ {
-				child, cClipped, _ := truncateMapBlock(col.Children[ci])
-				if cClipped {
-					clipped = true
-				}
-				colCopy.Children = append(colCopy.Children, child)
-			}
+			colCopy, cut, _ := truncateMapBlock(col)
+			clipped = clipped || cut
 			p.Children = append(p.Children, colCopy)
 		}
 		if clipped {

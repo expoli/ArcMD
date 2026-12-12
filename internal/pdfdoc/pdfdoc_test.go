@@ -160,6 +160,37 @@ func TestOpenRenderExtractAndSearch(t *testing.T) {
 	}
 }
 
+func TestCardCropSelectsOnlyOnePDFColumn(t *testing.T) {
+	var buf bytes.Buffer
+	w := pdf.NewWriter(&buf, "columns")
+	page := w.NewVectorPage(400, 300)
+	ink := [4]uint8{0, 0, 0, 255}
+	page.DrawText("LEFT", 30, 100, 60, 18, pdf.TextStyle{}, ink)
+	page.DrawText("RIGHT", 265, 100, 60, 18, pdf.TextStyle{}, ink)
+	if err := w.FinishVectorPage(page); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := OpenBytes(buf.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(doc.Close)
+	_, positioned := doc.plat.(interface{ textInRect(int, NormRect) string })
+	for _, rotation := range []int{0, 90, 180, 270} {
+		area := RotateNormRect(NormRect{X: 0.51, W: 0.48, H: 1}, rotation)
+		got := strings.Join(strings.Fields(doc.TextInRect(0, area, rotation)), "")
+		if positioned && got != "RIGHT" || !positioned && got != "" {
+			t.Errorf("right column at %d degrees yielded %q", rotation, got)
+		}
+	}
+	if got := doc.TextInRect(0, NormRect{W: 1, H: 1}, 0); !strings.Contains(got, "LEFT") || !strings.Contains(got, "RIGHT") {
+		t.Errorf("full-page quote lost text: %q", got)
+	}
+}
+
 func TestInvalidAndEncryptedPDF(t *testing.T) {
 	if _, err := OpenBytes([]byte("not a pdf at all")); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("expected ErrInvalid, got %v", err)

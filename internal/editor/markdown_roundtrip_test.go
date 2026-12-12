@@ -7,6 +7,23 @@ import (
 	"github.com/Ciao1019/ArcMD/internal/document"
 )
 
+func TestLegacyChapterMarkerRoundTrip(t *testing.T) {
+	const marker = "<!-- arcmd:chapter {\"id\":\"same\",\"level\":9,\"title\":\"Deep\"} -->"
+	const invalid = "<!-- arcmd:chapter {broken} -->"
+	const source = marker + "\n\n" + invalid + "\n\n~~~md\n" + marker + "\n~~~\n"
+	doc := ImportMarkdown(source)
+	if got := doc.Blocks[0]; got.Kind != "heading" || got.Level != 6 || got.Text() != "Deep" {
+		t.Fatalf("deep marker: %+v", got)
+	}
+	want := strings.Replace(source, marker, "###### Deep", 1)
+	if got := ExportMarkdown(doc); got != want {
+		t.Fatalf("expected only the valid standalone marker to change: %q", got)
+	}
+	if text, _ := ExtractMarkdownText(source); !strings.HasPrefix(text, "Deep\n") || !strings.Contains(text, marker) {
+		t.Fatalf("search text lost the title or the fenced example: %q", text)
+	}
+}
+
 func TestMarkdownTrailingProseWhitespace(t *testing.T) {
 	for _, tc := range []struct{ source, want string }{
 		{"line ", "line "},

@@ -46,7 +46,7 @@ func TestSnapshot(t *testing.T) {
 	for _, name := range []string{"writing", "writing-dark-system", "writing-narrow", "writing-editing", "writing-source", "writing-empty", "rich-blocks", "rich-lists", "writing-wide", "writing-selection", "rich-table-hover", "callouts", "block-menu", "table-select", "text-colors", "annotations", "annotations@dark", "annotations-page", "annotations-mark", "writing-readonly", "find", "fold", "table-merge", "outline-closed", "outline-float", "outline@dark",
 		// The same on dark paper, as the system's dark appearance shows it.
 		"writing-empty@dark", "writing-source@dark", "rich-blocks@dark", "rich-lists@dark", "writing-selection@dark", "callouts@dark",
-		"block-menu@dark", "table-select@dark", "text-colors@dark", "find@dark", "table-merge@dark", "writing-paste", "writing-paste-narrow"} {
+		"block-menu@dark", "table-select@dark", "text-colors@dark", "find@dark", "table-merge@dark", "writing-paste", "writing-paste-narrow", "find-source-narrow"} {
 		name, dark := strings.CutSuffix(name, "@dark")
 		file := name
 		if dark {
@@ -184,7 +184,19 @@ func TestSnapshot(t *testing.T) {
 				ed.SetSelection(start, start+2)
 				ed.OpenFind(true)
 				tt.Frame()
+				tt.Advance(200 * time.Millisecond)
+			}
+			if name == "find-source-narrow" {
+				tt.Resize(640, 650)
+				a.toggleSource()
 				tt.Frame()
+				tt.Key(ui.Cmd, ui.KeyF)
+				tt.Type("想法")
+				if err := tt.Click("展开替换"); err != nil {
+					t.Fatal(err)
+				}
+				tt.Type("念头")
+				tt.Advance(200 * time.Millisecond)
 			}
 			if name == "fold" {
 				// Fold "今天的计划" and hover "记录，也是一种思考".

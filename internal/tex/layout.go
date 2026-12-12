@@ -53,12 +53,13 @@ func (l *layouter) textIn(s string, size float32, italic, bad bool, face Face) B
 		return Box{}
 	}
 	bold := l.bold && face != FaceAMS
-	w, a, d := l.m.Text(face, s, size, italic, bold)
+	advance, a, d := l.m.Text(face, s, size, italic, bold)
+	w := advance
 	if italic {
 		// Room for the slant of the last letter.
 		w += size * 0.04
 	}
-	return Box{W: w, Ascent: a, Descent: d, Ops: []Op{{Kind: "text", Text: s, Size: size, Italic: italic, Bold: bold, Error: bad, Face: face}}}
+	return Box{W: w, Ascent: a, Descent: d, Ops: []Op{{Kind: "text", Text: s, Size: size, W: advance, Italic: italic, Bold: bold, Error: bad, Face: face}}}
 }
 
 func smaller(size, scale float32) float32 { return max(minSize, size*scale) }
@@ -661,7 +662,7 @@ func (l *layouter) bigOperator(s string, size float32, display bool) Box {
 	axis := size * axisHeight
 	// The glyph's ink is about its em box's middle 80%, centered there.
 	dy := -axis - (d-a)/2 - gs*0.08
-	return Box{W: w, Ascent: a - dy - gs*0.1, Descent: dy + d, Ops: []Op{{Kind: "text", Text: s, Size: gs, Y: dy, Bold: l.bold}}}
+	return Box{W: w, Ascent: a - dy - gs*0.1, Descent: dy + d, Ops: []Op{{Kind: "text", Text: s, Size: gs, W: w, Y: dy, Bold: l.bold}}}
 }
 
 func (l *layouter) textInk(op Op) (top, bottom float32) {

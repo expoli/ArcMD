@@ -426,3 +426,40 @@ func TestChatCompletionsMergesPendingImagesIntoFollowingUserMessage(t *testing.T
 		t.Fatalf("unexpected merged user message: %+v", userMsg)
 	}
 }
+
+func TestChatCompletionsNilOnDelta(t *testing.T) {
+	stream := strings.Join([]string{
+		`data: {"choices":[{"delta":{"reasoning_content":"think "}}]}`,
+		`data: {"choices":[{"delta":{"content":"hello "}}]}`,
+		`data: {"choices":[{"delta":{"content":"world"},"finish_reason":"stop"}]}`,
+		`data: [DONE]`,
+		"",
+	}, "\n")
+
+	// Direct readChatStream with nil callback must not panic.
+	direct, err := readChatStream(context.Background(), strings.NewReader(stream), nil)
+	if err != nil {
+		t.Fatalf("readChatStream(nil): %v", err)
+	}
+	if direct.Message.Text != "hello world" || direct.Message.Reasoning != "think " {
+		t.Fatalf("direct reply = %+v", direct.Message)
+	}
+
+	// End-to-end ChatCompletions.Complete with nil callback must assemble the reply cleanly.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, stream)
+	}))
+	defer srv.Close()
+
+	p := &ChatCompletions{BaseURL: srv.URL, Model: "deepseek-chat"}
+	resp, err := p.Complete(context.Background(), Request{
+		Messages: []Message{{Role: User, Text: "hi"}},
+	}, nil)
+	if err != nil {
+		t.Fatalf("Complete(nil): %v", err)
+	}
+	if resp.Message.Text != "hello world" || resp.Message.Reasoning != "think " {
+		t.Fatalf("Complete(nil) reply = %+v", resp.Message)
+	}
+}

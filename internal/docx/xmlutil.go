@@ -357,7 +357,7 @@ func writeRPr(buf *bytes.Buffer, r runProps) {
 		fmt.Fprintf(buf, `<w:rStyle w:val="%s"/>`, xmlAttr(r.style))
 	}
 	if r.monospace {
-		buf.WriteString(`<w:rFonts w:ascii="Menlo" w:hAnsi="Menlo" w:eastAsia="PingFang SC" w:cs="Consolas"/>`)
+		buf.WriteString(`<w:rFonts w:ascii="Menlo" w:hAnsi="Menlo" w:cs="Consolas"/>`)
 	}
 	if r.bold {
 		buf.WriteString(`<w:b/><w:bCs/>`)

@@ -29,6 +29,7 @@ import (
 	"github.com/Ciao1019/ArcMD/internal/plugin"
 	"github.com/Ciao1019/ArcMD/internal/space"
 	"github.com/Ciao1019/ArcMD/internal/uitest"
+	"github.com/Ciao1019/ArcMD/internal/update"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -1873,5 +1874,306 @@ func TestCloudSyncUXImprovements(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText("上次同步出错") {
 		t.Fatalf("expected sync error inside gitChangesView, got %q", tt.Texts())
+	}
+}
+
+func newMutableMockPluginRegistry(t *testing.T, initialManifest string) (*httptest.Server, func(manifestJSON string)) {
+	t.Helper()
+	type builtPkg struct {
+		listing plugin.Listing
+		zipPath string
+		zipData []byte
+	}
+	var srv *httptest.Server
+	build := func(mj string) builtPkg {
+		man, zipBytes, shaHex := buildMockPluginZip(t, mj)
+		zipPath := fmt.Sprintf("/%s-%s.zip", man.ID, man.Version)
+		return builtPkg{
+			listing: plugin.Listing{
+				ID:          man.ID,
+				Name:        man.Name,
+				Version:     man.Version,
+				Description: man.Description,
+				Author:      man.Author,
+				Homepage:    man.Homepage,
+				Icon:        man.Icon,
+				Permissions: man.Permissions,
+				SHA256:      shaHex,
+			},
+			zipPath: zipPath,
+			zipData: zipBytes,
+		}
+	}
+
+	var cur atomic.Value
+	cur.Store(build(initialManifest))
+	srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pkg := cur.Load().(builtPkg)
+		switch r.URL.Path {
+		case "/index.json":
+			l := pkg.listing
+			l.Download = srv.URL + pkg.zipPath
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(plugin.Index{Version: 1, Plugins: []plugin.Listing{l}})
+		case pkg.zipPath:
+			w.Header().Set("Content-Type", "application/zip")
+			_, _ = w.Write(pkg.zipData)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv, func(mj string) { cur.Store(build(mj)) }
+}
+
+func TestPluginUpdateCheckAndManualUpdate(t *testing.T) {
+	a, tt := libraryApp(t)
+	v1 := strings.Replace(testCloudSyncManifestJSON, `"0.1.0"`, `"0.1.1"`, 1)
+	v2 := strings.Replace(testCloudSyncManifestJSON, `"0.1.0"`, `"0.2.3"`, 1)
+	v3 := strings.Replace(
+		strings.Replace(testCloudSyncManifestJSON, `"0.1.0"`, `"0.3.0"`, 1),
+		`"ui:panel"`, `"ui:panel", "document:write"`, 1,
+	)
+
+	srv, setManifest := newMutableMockPluginRegistry(t, v1)
+	a.pluginsUI.httpClient = srv.Client()
+	a.pluginsUI.registryURL = srv.URL + "/index.json"
+	a.pluginsUI.sync = true
+
+	// Install v0.1.1 and save settings/secret to verify they survive updates.
+	a.openPlugins()
+	settle(tt)
+	if err := tt.Click("安装 云端同步"); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
+	if err := tt.Click("下载并安装"); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
+	tt.Key(0, ui.KeyEscape)
+	settle(tt)
+	installedV1 := a.findInstalledPlugin(cloudSyncPluginID)
+	if installedV1 == nil {
+		t.Fatalf("v0.1.1 not installed: installErr=%q", a.pluginsUI.install.err)
+	}
+	if err := a.pluginsUI.cfg.Save(installedV1.Manifest, map[string]any{"provider": "webdav", "webdavRoot": "KeepMe"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.qa.secrets.Set("plugin-"+cloudSyncPluginID+"-webdavPassword", []byte("keep-secret")); err != nil {
+		t.Fatal(err)
+	}
+
+	// Publish v0.2.3 (same permissions) -> refresh -> direct one-click update.
+	setManifest(v2)
+	if err := tt.Click("刷新插件列表"); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
+	if !tt.HasText("v0.1.1 → v0.2.3 可更新") {
+		t.Fatalf("expected update badge, got %q", tt.Texts())
+	}
+	if err := tt.Click("更新 云端同步"); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
+	p := a.findInstalledPlugin(cloudSyncPluginID)
+	if p == nil || p.Manifest.Version != "0.2.3" {
+		t.Fatalf("expected updated plugin 0.2.3, got %+v", p)
+	}
+	if a.pluginsUI.install.open {
+		t.Fatal("update without new permissions should not open permission modal")
+	}
+	savedCfg, err := a.pluginsUI.cfg.Load(p.Manifest)
+	if err != nil || savedCfg["webdavRoot"] != "KeepMe" {
+		t.Fatalf("plugin settings lost across update: %+v, err=%v", savedCfg, err)
+	}
+	if sec, err := a.qa.secrets.Get("plugin-" + cloudSyncPluginID + "-webdavPassword"); err != nil || string(sec) != "keep-secret" {
+		t.Fatalf("plugin secret lost across update: %q, err=%v", sec, err)
+	}
+
+	// Publish v0.3.0 (adds document:write permission) -> requires confirmation modal.
+	setManifest(v3)
+	if err := tt.Click("刷新插件列表"); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
+	if err := tt.Click("更新 云端同步"); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
+	if !a.pluginsUI.install.open || !tt.HasText("此更新请求以下权限：") || !tt.HasText("v0.2.3 → v0.3.0") || !tt.HasText("新增") {
+		t.Fatalf("expected permission confirmation modal for permission expansion, got %q", tt.Texts())
+	}
+	if err := tt.Click("下载并更新"); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
+	if p := a.findInstalledPlugin(cloudSyncPluginID); p == nil || p.Manifest.Version != "0.3.0" {
+		t.Fatalf("expected updated plugin 0.3.0 after confirmation (installErr=%q), got %+v", a.pluginsUI.install.err, p)
+	}
+}
+
+func TestPluginUpdateAllReviewsEachPackage(t *testing.T) {
+	a, tt := libraryApp(t)
+	var releases []string
+	for _, name := range []string{"Alpha", "Beta"} {
+		m := plugin.Manifest{ID: "dev.example." + strings.ToLower(name), Name: name, Version: "1.0.0", Runtime: plugin.RuntimeWASM, Main: "plugin.wasm"}
+		raw, _ := json.Marshal(m)
+		_, archive, sum := buildMockPluginZip(t, string(raw))
+		if _, err := a.plugins.InstallArchive(archive, plugin.Listing{ID: m.ID, Version: m.Version, SHA256: sum}); err != nil {
+			t.Fatal(err)
+		}
+		m.Version = "2.0.0"
+		m.Permissions = []plugin.Permission{plugin.PermUIPanel, plugin.PermDocumentRead}
+		raw, _ = json.Marshal(m)
+		releases = append(releases, string(raw))
+	}
+	srv := newMockPluginRegistry(t, "", releases...)
+	a.pluginsUI.sync = true
+	a.pluginsUI.registryURL, a.pluginsUI.httpClient = srv.URL+"/index.json", srv.Client()
+	a.reloadPlugins()
+	a.openPlugins()
+	settle(tt)
+	// The catalog summary for Beta omits one permission from the package.
+	for i := range a.pluginsUI.remoteCatalog {
+		if a.pluginsUI.remoteCatalog[i].ID == "dev.example.beta" {
+			a.pluginsUI.remoteCatalog[i].Permissions = []plugin.Permission{plugin.PermUIPanel}
+		}
+	}
+	click := func(label string) {
+		t.Helper()
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		settle(tt)
+	}
+	click("全部更新")
+	if st := a.pluginsUI.install; st.manifest == nil || st.manifest.Name != "Alpha" {
+		t.Fatal("missing first confirmation")
+	}
+	tt.Key(0, ui.KeyEscape)
+	settle(tt)
+	if st := a.pluginsUI.install; st.manifest == nil || st.manifest.Name != "Beta" || tt.HasText(pluginPermissionLabel(plugin.PermDocumentRead)) {
+		t.Fatal("second confirmation did not show the catalog permissions")
+	}
+	click("下载并更新")
+	if !tt.HasText(pluginPermissionLabel(plugin.PermDocumentRead)) || !tt.HasText("确认更新") {
+		t.Fatalf("verified package permissions were not displayed: %q", tt.Texts())
+	}
+	if os.Getenv("ARCMD_SNAPSHOT") != "" {
+		saveSnapshotPNG(t, filepath.Join(snapshotDir(t, ""), "plugin-verified-update.png"), tt)
+	}
+	for _, id := range []string{"dev.example.alpha", "dev.example.beta"} {
+		if got := a.findInstalledPlugin(id).Manifest.Version; got != "1.0.0" {
+			t.Fatalf("%s installed before confirmation: %s", id, got)
+		}
+	}
+	click("确认更新")
+	if a.findInstalledPlugin("dev.example.beta").Manifest.Version != "2.0.0" || a.findInstalledPlugin("dev.example.alpha").Manifest.Version != "1.0.0" {
+		t.Fatal("the decision was applied to the wrong plugin")
+	}
+}
+
+func TestPluginUpdateHonorsChangesDuringDownload(t *testing.T) {
+	a, tt := libraryApp(t)
+	v2 := strings.Replace(testCloudSyncManifestJSON, `"0.1.0"`, `"0.2.3"`, 1)
+	srv := newMockPluginRegistry(t, "", v2)
+	man, archive, sum := buildMockPluginZip(t, testCloudSyncManifestJSON)
+	if _, err := a.plugins.InstallArchive(archive, plugin.Listing{ID: man.ID, Version: man.Version, SHA256: sum}); err != nil {
+		t.Fatal(err)
+	}
+	a.pluginsUI.registryURL, a.pluginsUI.httpClient = srv.URL+"/index.json", srv.Client()
+	a.reloadPlugins()
+	a.openPlugins()
+	settle(tt)
+	listing, ok := a.availablePluginUpdate(a.findInstalledPlugin(man.ID))
+	if !ok {
+		t.Fatal("missing catalog update")
+	}
+	a.search.async = true
+	a.pluginsUI.sync = false
+	done := make(chan func(), 1)
+	a.runAsync = func(f func()) { done <- f }
+	a.prefs.AutoUpdatePlugins = true
+	a.applyCatalogPluginUpdate(listing, true)
+	a.prefs.AutoUpdatePlugins = false
+	(<-done)()
+	if got := a.findInstalledPlugin(man.ID).Manifest.Version; got != man.Version {
+		t.Fatal("disabling automatic updates during download still installed the package")
+	}
+	a.applyCatalogPluginUpdate(listing, false)
+	a.pluginRunState(man.ID).busy = true
+	(<-done)()
+	if got := a.findInstalledPlugin(man.ID).Manifest.Version; got != man.Version {
+		t.Fatal("a plugin that started running during download was replaced")
+	}
+}
+
+func TestPluginAutoUpdatePreferenceAndBackgroundCheck(t *testing.T) {
+	a, tt := libraryApp(t)
+	if a.prefs.AutoUpdatePlugins {
+		t.Fatal("AutoUpdatePlugins must default to false")
+	}
+	v1 := strings.Replace(testCloudSyncManifestJSON, `"0.1.0"`, `"0.1.1"`, 1)
+	v2 := strings.Replace(testCloudSyncManifestJSON, `"0.1.0"`, `"0.2.3"`, 1)
+	v3 := strings.Replace(
+		strings.Replace(testCloudSyncManifestJSON, `"0.1.0"`, `"0.3.0"`, 1),
+		`"ui:panel"`, `"ui:panel", "document:write"`, 1,
+	)
+
+	srv, setManifest := newMutableMockPluginRegistry(t, v1)
+	a.pluginsUI.httpClient = srv.Client()
+	a.pluginsUI.registryURL = srv.URL + "/index.json"
+	a.pluginsUI.sync = true
+
+	// Install v0.1.1 first.
+	a.openPlugins()
+	settle(tt)
+	if err := tt.Click("安装 云端同步"); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
+	if err := tt.Click("下载并安装"); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
+	tt.Key(0, ui.KeyEscape)
+	settle(tt)
+	if p := a.findInstalledPlugin(cloudSyncPluginID); p == nil {
+		t.Fatalf("v0.1.1 not installed: installErr=%q", a.pluginsUI.install.err)
+	}
+
+	// Publish v0.2.3 while AutoUpdatePlugins is false -> advancing time must NOT auto-update.
+	setManifest(v2)
+	tt.Advance(update.FirstCheck + time.Second)
+	settle(tt)
+	if p := a.findInstalledPlugin(cloudSyncPluginID); p == nil || p.Manifest.Version != "0.1.1" {
+		t.Fatalf("plugin should not auto-update when AutoUpdatePlugins is false: %+v", p)
+	}
+
+	// Enable AutoUpdatePlugins via UI switch -> immediately checks and updates v0.1.1 -> v0.2.3.
+	if err := tt.Click("切换自动更新插件"); err != nil {
+		t.Fatal(err)
+	}
+	settle(tt)
+	if !a.prefs.AutoUpdatePlugins {
+		t.Fatal("AutoUpdatePlugins should be persisted true")
+	}
+	if p := a.findInstalledPlugin(cloudSyncPluginID); p == nil || p.Manifest.Version != "0.2.3" {
+		t.Fatalf("expected auto-update to 0.2.3, got %+v", p)
+	}
+
+	// Publish v0.3.0 with a new permission -> background check must NOT auto-install.
+	setManifest(v3)
+	a.notices = nil
+	a.deferredNotices = nil
+	tt.Advance(update.Interval + time.Second)
+	settle(tt)
+	if p := a.findInstalledPlugin(cloudSyncPluginID); p == nil || p.Manifest.Version != "0.2.3" {
+		t.Fatalf("auto-update must skip updates that add permissions, got %+v", p)
+	}
+	if !tt.HasText("v0.2.3 → v0.3.0 可更新") {
+		t.Fatalf("expected pending update badge after skipped auto-update, got %q", tt.Texts())
 	}
 }

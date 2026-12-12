@@ -187,8 +187,8 @@ func TestDatabasePeekTwoWaySyncAndFullPage(t *testing.T) {
 	if !tt.HasText("页面属性") || !strings.Contains(a.dbPeek.doc.ed.Doc.PlainText(), "评审正文。") {
 		t.Fatalf("expected Side Peek property sheet & body, plain=%q texts=%v", a.dbPeek.doc.ed.Doc.PlainText(), tt.Texts())
 	}
-	if a.dbPeek.propsExpanded || tt.HasText("添加属性") {
-		t.Fatalf("expected Side Peek properties collapsed by default, expanded=%v texts=%v", a.dbPeek.propsExpanded, tt.Texts())
+	if !a.dbPeek.propsExpanded || !tt.HasText("添加属性") {
+		t.Fatalf("expected Side Peek properties expanded by default, expanded=%v texts=%v", a.dbPeek.propsExpanded, tt.Texts())
 	}
 
 	// Live sync Peek H1 -> Database Table.
@@ -1843,5 +1843,85 @@ func TestDatabaseSidePeekSwitchRecordDoesNotSpawnSecondDrawer(t *testing.T) {
 	tt.Frame()
 	if a.dbPeek.open || tt.HasText("页面属性") {
 		t.Fatalf("expected peek drawer closed cleanly, open=%v texts=%v", a.dbPeek.open, tt.Texts())
+	}
+}
+
+func TestInlineDatabasePeekThemeTitlePropsAndMarkdown(t *testing.T) {
+	a, tt := newTestApp(t)
+	a.setPaperPreset("sepia")
+
+	db := database.NewDefault("工作待办", database.SourceConfig{Type: database.SourceInline})
+	raw, err := database.EncodeDatabaseMarkdown(db, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sp := a.state.ActiveSpace()
+	if err := vault.Write(root(a), "Tasks.db.md", raw); err != nil {
+		t.Fatal(err)
+	}
+	a.refreshTree()
+	a.openIn(sp, "Tasks.db.md")
+	tt.Frame()
+	store := a.doc.dbView.Store
+	rec, err := store.CreateRecord("旧任务标题", map[string]database.Value{
+		"prop_status": database.TextValue("待办"),
+	}, "# 任务详情\n\n- **重点** 事项")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	a.openRecordPeek(a.doc, store, sp, rec, dbview.OpenSidePeek)
+	tt.Advance(400 * time.Millisecond)
+	tt.Frame()
+
+	// 1. Properties expanded by default.
+	if !a.dbPeek.propsExpanded || !tt.HasText("添加属性") {
+		t.Fatalf("expected inline Side Peek properties expanded by default, expanded=%v texts=%v", a.dbPeek.propsExpanded, tt.Texts())
+	}
+
+	// 2. Inline Markdown body parsed & rendered via editor.Editor (heading + bold list item).
+	if a.dbPeek.inlineEd == nil {
+		t.Fatal("expected inlineEd initialized for inline database record")
+	}
+	if len(a.dbPeek.inlineEd.Doc.Blocks) < 2 {
+		t.Fatalf("expected >=2 parsed markdown blocks, got %d", len(a.dbPeek.inlineEd.Doc.Blocks))
+	}
+	if plain := a.dbPeek.inlineEd.Doc.PlainText(); !strings.Contains(plain, "任务详情") || !strings.Contains(plain, "重点 事项") || strings.Contains(plain, "**") {
+		t.Fatalf("expected markdown parsed cleanly without raw ** markers, plain=%q", plain)
+	}
+
+	// 3. Side Peek drawer matches custom paper background (#F4ECD8).
+	div, ok := tt.Find("调整预览面板宽度")
+	if !ok {
+		t.Fatalf("missing side peek divider, texts=%v", tt.Texts())
+	}
+	img := tt.Image()
+	gotBg := img.RGBAAt(int(div.X+div.W+24), int(div.Y+div.H-12))
+	wantBg := a.documentTheme(a.paperDark).Background
+	if gotBg.R != wantBg.R || gotBg.G != wantBg.G || gotBg.B != wantBg.B {
+		t.Fatalf("expected Side Peek background %+v, got %+v", wantBg, gotBg)
+	}
+
+	// 4. Clicking peek title edits and saves the record title.
+	if err := tt.Click("重命名"); err != nil {
+		t.Fatalf("click peek title failed: %v", err)
+	}
+	tt.Frame()
+	if !a.dbPeek.editingTitle {
+		t.Fatal("expected clicking peek title to enter editingTitle mode")
+	}
+	tp := store.SchemaSnapshot().TitleProperty()
+	if !tt.Focused(tp.Name) {
+		if err := tt.Focus(tp.Name); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+	}
+	tt.Key(ui.Cmd, ui.KeyA)
+	tt.Type("新任务标题")
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if got := store.Record(rec.ID).Title; got != "新任务标题" {
+		t.Fatalf("expected peek title updated to 新任务标题, got %q", got)
 	}
 }

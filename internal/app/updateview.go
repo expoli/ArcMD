@@ -840,7 +840,7 @@ func (a *App) whatsNewDocumentView(cardWidth float32) {
 		CodeNoWrap:      a.prefs.CodeNoWrap,
 		CodeMaxHeight:   a.prefs.CodeMaxHeight,
 		ImageMaxHeight:  a.prefs.ImageMaxHeight,
-		Resizing:        a.qa.resizing || a.dockSliding,
+		Resizing:        a.qa.resizing || a.dockSliding || a.sidebarResize.dragging,
 		Width:           cardWidth,
 		Theme:           c.Theme(),
 		Page:            a.pageStyle(a.paperDark),
@@ -867,7 +867,7 @@ func (a *App) whatsNewDocumentView(cardWidth float32) {
 		}
 		ui.Watch(func() whatsNewConfig {
 			a.watchModel()
-			return whatsNewConfig{accentFill(a.look), a.optionsRevision, a.dockSliding || a.qa.resizing || a.splitResizing}
+			return whatsNewConfig{accentFill(a.look), a.optionsRevision, a.dockSliding || a.qa.resizing || a.splitResizing || a.sidebarResize.dragging}
 		}, func(next, prev whatsNewConfig) {
 			if next != prev {
 				updated := opts

@@ -4,6 +4,8 @@ import (
 	"html"
 	"strings"
 	"unicode"
+
+	"github.com/Ciao1019/ArcMD/internal/document"
 )
 
 // extractMarkdownPlainWithSpans extracts searchable plain text, the frontmatter
@@ -176,6 +178,12 @@ func extractMarkdownPlainWithSpans(source string) (text, icon string, codeSpans 
 		// Strip multi-line or inline HTML comments before interpreting syntax.
 		line := rawLine
 		if inComment || strings.Contains(line, "<!--") {
+			if !inComment && skipTag == "" && !strings.HasPrefix(line, "    ") && !strings.HasPrefix(line, "\t") {
+				if title, _, ok := document.LegacyChapterHeading(line); ok {
+					writeLine(title)
+					continue
+				}
+			}
 			line, inComment = stripHTMLCommentsLine(line, inComment)
 		}
 		if skipTag != "" {

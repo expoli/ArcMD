@@ -301,9 +301,58 @@ func TestOutlinePrefsRoundTrip(t *testing.T) {
 	}
 }
 
+func TestSidebarWidthPrefs(t *testing.T) {
+	if DefaultSidebarWidth != 230 || MinSidebarWidth != 180 || MaxSidebarWidth != 480 {
+		t.Fatalf("sidebar bounds = %v–%v default %v", MinSidebarWidth, MaxSidebarWidth, DefaultSidebarWidth)
+	}
+	s := Store{Path: filepath.Join(t.TempDir(), "prefs.json")}
+	p, err := s.Load()
+	if err != nil || p.SidebarWidth != 0 || p.EffectiveSidebarWidth() != DefaultSidebarWidth {
+		t.Fatalf("default sidebar width: %+v err=%v", p, err)
+	}
+	p.SidebarWidth = 310.4
+	if err := s.Save(p); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Load()
+	if err != nil || got.SidebarWidth != 310 || got.EffectiveSidebarWidth() != 310 {
+		t.Fatalf("round-trip: %+v err=%v", got, err)
+	}
+	got.SidebarWidth = DefaultSidebarWidth
+	if err := s.Save(got); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(s.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "sidebarWidth") {
+		t.Fatalf("default sidebar width should be omitted, got:\n%s", data)
+	}
+	got.SidebarWidth = 40
+	if err := s.Save(got); err != nil {
+		t.Fatal(err)
+	}
+	clamped, err := s.Load()
+	if err != nil || clamped.EffectiveSidebarWidth() != MinSidebarWidth || clamped.SidebarWidth != MinSidebarWidth {
+		t.Fatalf("min clamp: %+v err=%v", clamped, err)
+	}
+	clamped.SidebarWidth = 900
+	if err := s.Save(clamped); err != nil {
+		t.Fatal(err)
+	}
+	clamped, err = s.Load()
+	if err != nil || clamped.EffectiveSidebarWidth() != MaxSidebarWidth {
+		t.Fatalf("max clamp: %+v err=%v", clamped, err)
+	}
+	if NormalizeSidebarWidth(0) != DefaultSidebarWidth || NormalizeSidebarWidth(-3) != DefaultSidebarWidth {
+		t.Fatal("non-positive width did not fall back to the default")
+	}
+}
+
 func TestNoDefaultTitleAndToolbarItemsNormalize(t *testing.T) {
-	if len(ValidToolbarItems) != 23 {
-		t.Fatalf("ValidToolbarItems len = %d; want 23", len(ValidToolbarItems))
+	if len(ValidToolbarItems) != 24 {
+		t.Fatalf("ValidToolbarItems len = %d; want 24", len(ValidToolbarItems))
 	}
 	for _, id := range ValidToolbarItems {
 		if !IsValidToolbarItem(id) {
@@ -324,7 +373,7 @@ func TestNoDefaultTitleAndToolbarItemsNormalize(t *testing.T) {
 	}
 
 	p.NoDefaultTitle = true
-	p.ToolbarItems = []string{"math", "invalid", "table", "math", "code-block", "", "source", "table"}
+	p.ToolbarItems = []string{"math", ToolbarSeparator, "invalid", "table", "math", "code-block", ToolbarSeparator, "", "source", "table"}
 	if err := s.Save(p); err != nil {
 		t.Fatal(err)
 	}
@@ -335,7 +384,7 @@ func TestNoDefaultTitleAndToolbarItemsNormalize(t *testing.T) {
 	if !loaded.NoDefaultTitle {
 		t.Fatal("NoDefaultTitle did not round-trip")
 	}
-	want := []string{"math", "table", "code-block", "source"}
+	want := []string{"math", ToolbarSeparator, "table", "code-block", ToolbarSeparator, "source"}
 	if len(loaded.ToolbarItems) != len(want) {
 		t.Fatalf("ToolbarItems = %v; want %v", loaded.ToolbarItems, want)
 	}
@@ -526,5 +575,47 @@ func TestAIWritePolicyRoundTripAndNormalize(t *testing.T) {
 	sanitized, err := s.Load()
 	if err != nil || sanitized.AI.WritePolicy != "" || sanitized.AI.EffectiveWritePolicy() != AIWriteAsk {
 		t.Fatalf("invalid WritePolicy = %q (effective %q) err=%v", sanitized.AI.WritePolicy, sanitized.AI.EffectiveWritePolicy(), err)
+	}
+}
+
+func TestLanguageRoundTrip(t *testing.T) {
+	s := Store{Path: filepath.Join(t.TempDir(), "prefs.json")}
+	for _, tc := range []struct{ in, want string }{
+		{"zh-Hans", "zh-Hans"},
+		{"zh-Hant", "zh-Hant"},
+		{"en", "en"},
+		{"fr", ""},
+	} {
+		if err := s.Save(&Prefs{Language: tc.in}); err != nil {
+			t.Fatal(err)
+		}
+		p, err := s.Load()
+		if err != nil || p.Language != tc.want {
+			t.Errorf("language %q loaded as %q, %v; want %q", tc.in, p.Language, err, tc.want)
+		}
+	}
+}
+
+func TestTrayAndCloseBehaviorRoundTrip(t *testing.T) {
+	s := Store{Path: filepath.Join(t.TempDir(), "prefs.json")}
+	p, err := s.Load()
+	if err != nil || p.HideTrayIcon || p.CloseBehavior != "" || p.EffectiveCloseBehavior() != CloseBehaviorTray {
+		t.Fatalf("defaults = %+v, err=%v", p, err)
+	}
+	p.HideTrayIcon = true
+	p.CloseBehavior = CloseBehaviorQuit
+	if err := s.Save(p); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Load()
+	if err != nil || !got.HideTrayIcon || got.CloseBehavior != CloseBehaviorQuit || got.EffectiveCloseBehavior() != CloseBehaviorQuit {
+		t.Fatalf("roundtrip = %+v, err=%v", got, err)
+	}
+	if err := os.WriteFile(s.Path, []byte(`{"version":1,"closeBehavior":"invalid"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sanitized, err := s.Load()
+	if err != nil || sanitized.CloseBehavior != "" || sanitized.EffectiveCloseBehavior() != CloseBehaviorTray {
+		t.Fatalf("invalid closeBehavior = %q, err=%v", sanitized.CloseBehavior, err)
 	}
 }

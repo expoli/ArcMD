@@ -31,11 +31,12 @@ var (
 	darwinOnce  sync.Once
 	darwinReady bool
 
-	msgSendFn       uintptr
-	poolPushFn      uintptr
-	poolPopFn       uintptr
-	msgBoundsForBox func(obj objc.ID, sel objc.SEL, box int) nsRect
-	msgBoundsPage   func(obj objc.ID, sel objc.SEL, page objc.ID) nsRect
+	msgSendFn           uintptr
+	poolPushFn          uintptr
+	poolPopFn           uintptr
+	msgSelectionForRect func(page objc.ID, sel objc.SEL, rect nsRect) objc.ID
+	msgBoundsForBox     func(obj objc.ID, sel objc.SEL, box int) nsRect
+	msgBoundsPage       func(obj objc.ID, sel objc.SEL, page objc.ID) nsRect
 
 	cgColorSpaceCreateDeviceRGB   func() uintptr
 	cgColorSpaceRelease           func(cs uintptr)
@@ -93,6 +94,7 @@ var (
 	selObjectAtIndex      objc.SEL
 	selPages              objc.SEL
 	selBoundsForPage      objc.SEL
+	selSelectionForRect   objc.SEL
 )
 
 func initDarwinPDF() bool {
@@ -135,6 +137,7 @@ func initDarwinPDF() bool {
 
 		purego.RegisterFunc(&msgBoundsForBox, stretFn)
 		purego.RegisterFunc(&msgBoundsPage, stretFn)
+		purego.RegisterFunc(&msgSelectionForRect, msgSendFn)
 
 		purego.RegisterLibFunc(&cgColorSpaceCreateDeviceRGB, libCG, "CGColorSpaceCreateDeviceRGB")
 		purego.RegisterLibFunc(&cgColorSpaceRelease, libCG, "CGColorSpaceRelease")
@@ -195,6 +198,7 @@ func initDarwinPDF() bool {
 		selObjectAtIndex = objc.RegisterName("objectAtIndex:")
 		selPages = objc.RegisterName("pages")
 		selBoundsForPage = objc.RegisterName("boundsForPage:")
+		selSelectionForRect = objc.RegisterName("selectionForRect:")
 
 		darwinReady = true
 	})
@@ -479,6 +483,34 @@ func (d *darwinPDF) RenderPage(page int, widthPx, heightPx int, extraRotate int)
 		outImg = rotateRGBA(rgba, rot)
 	})
 	return outImg, outErr
+}
+
+func (d *darwinPDF) textInRect(page int, r NormRect) string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.doc == 0 {
+		return ""
+	}
+	var text string
+	withAutoreleasePool(func() {
+		pg := objc.ID(objcCall(uintptr(d.doc), selPageAtIndex, uintptr(page)))
+		if pg == 0 {
+			return
+		}
+		box := msgBoundsForBox(pg, selBoundsForBox, pdfDisplayBoxCrop)
+		if box.Size.Width <= 0 || box.Size.Height <= 0 {
+			box = msgBoundsForBox(pg, selBoundsForBox, pdfDisplayBoxMedia)
+		}
+		r = RotateNormRect(r, -int(objcCall(uintptr(pg), selRotation)))
+		selection := msgSelectionForRect(pg, selSelectionForRect, nsRect{
+			Origin: nsPoint{box.Origin.X + r.X*box.Size.Width, box.Origin.Y + (1-r.Y-r.H)*box.Size.Height},
+			Size:   nsSize{r.W * box.Size.Width, r.H * box.Size.Height},
+		})
+		if selection != 0 {
+			text = fromNSString(objc.ID(objcCall(uintptr(selection), selString)))
+		}
+	})
+	return text
 }
 
 func (d *darwinPDF) PageText(page int) (string, bool) {

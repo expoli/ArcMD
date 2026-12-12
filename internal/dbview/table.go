@@ -173,9 +173,9 @@ func tableView(
 			}
 
 			wrap.Children(func() {
-				// Quiet meta strip ("6 行" / "已选 1 项").
+				// Quiet meta strip with the record and selection counts.
 				ui.Row().Key("table-meta").Style(s.Height(18), s.Padding(0, 2), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-					ui.Textf(i18n.T("%d 行"), rowTotal).Style(s.FontSize(11.5), s.FontWeight(500), s.TextColor(be.metaInk), s.NoWrap(true))
+					ui.Textf(i18n.T("%d 条记录"), rowTotal).Style(s.FontSize(11.5), s.FontWeight(500), s.TextColor(be.metaInk), s.NoWrap(true))
 					if selectedCount > 0 {
 						ui.Textf(i18n.T("已选 %d 项"), selectedCount).Style(s.FontSize(11.5), s.FontWeight(500), s.TextColor(be.primary), s.NoWrap(true))
 					}

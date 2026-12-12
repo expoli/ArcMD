@@ -579,11 +579,8 @@ func (a *App) ctlClipSave(raw []byte) (any, error) {
 		clipChunk := strings.TrimSpace(p.Content)
 		if !existed {
 			var tmplDoc *model.Document
-			for _, t := range a.spaceTemplates(sp) {
-				if strings.EqualFold(t.Name, "日记") || strings.EqualFold(t.Name, "Daily") {
-					tmplDoc, _ = readTemplate(sp, t)
-					break
-				}
+			if t, ok := templates.FindDaily(a.spaceTemplates(sp)); ok {
+				tmplDoc, _ = readTemplate(sp, t)
 			}
 			initial := editor.ExportMarkdown(templates.Daily(tmplDoc, now))
 			if clipChunk != "" {
@@ -823,6 +820,9 @@ func (a *App) handleClipAIAsync(ctx context.Context, raw []byte) (any, error) {
 		return nil, err
 	}
 	setup := setupAny.(aiSetup)
+	if setup.provider == nil {
+		return nil, errors.New("clip.ai provider is not configured")
+	}
 
 	mode := strings.ToLower(strings.TrimSpace(p.Mode))
 	if mode == "" {
@@ -856,7 +856,7 @@ func (a *App) handleClipAIAsync(ctx context.Context, raw []byte) (any, error) {
 		Messages: []agent.Message{
 			{Role: agent.User, Text: userMsg.String()},
 		},
-	}, nil)
+	}, func(agent.Delta) {})
 	if err != nil {
 		return nil, err
 	}

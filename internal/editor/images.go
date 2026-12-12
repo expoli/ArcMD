@@ -1046,7 +1046,7 @@ func (e *Editor) paintFileDropPreview(p *ui.Painter, bounds ui.Rect, t *ui.Theme
 	slot := ui.Rect{X: bounds.X + e.padding, Y: y - 14, W: max(48, e.bodyWidth()), H: 28}
 	p.Fill(slot, t.Accent.Alpha(0.06), 7)
 	p.StrokeDashed(slot, t.Accent.Alpha(0.65), 7, 1.25)
-	hint := textlayout.ShapeText(i18n.T("松手插入图片"), style.Of(style.Font("system-ui"), style.FontSize(12), style.FontWeight(500)), 0)
+	hint := textlayout.ShapeText(i18n.T("松手插入图片或打开/导入文档"), style.Of(style.Font("system-ui"), style.FontSize(12), style.FontWeight(500)), 0)
 	hw, hh := hint.Size()
 	if slot.W > hw+16 {
 		hint.Draw(p, slot.X+(slot.W-hw)/2, slot.Y+(slot.H-hh)/2, t.Accent.Alpha(0.85))
@@ -1339,6 +1339,15 @@ func (e *Editor) imageControls(options *Options) {
 				if o.SaveImageAs != nil {
 					GlassMenuItem(m, iconDownload, i18n.T("另存为…")).OnClick(func() {
 						o.SaveImageAs(src)
+					})
+				}
+				if o.CreateCard != nil && src != "" {
+					capText := ""
+					if blk != nil {
+						capText = strings.TrimSpace(blk.Text())
+					}
+					GlassMenuItem(m, iconLayers, i18n.T("创建知识卡片")).OnClick(func() {
+						o.CreateCard(capText, src, id)
 					})
 				}
 			}

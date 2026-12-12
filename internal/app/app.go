@@ -25,7 +25,9 @@ import (
 	"time"
 
 	"github.com/Ciao1019/ArcMD/internal/agentmcp"
+	"github.com/Ciao1019/ArcMD/internal/cards"
 	"github.com/Ciao1019/ArcMD/internal/clipper"
+	"github.com/Ciao1019/ArcMD/internal/comments"
 	model "github.com/Ciao1019/ArcMD/internal/document"
 	"github.com/Ciao1019/ArcMD/internal/editor"
 	"github.com/Ciao1019/ArcMD/internal/history"
@@ -34,16 +36,18 @@ import (
 	"github.com/Ciao1019/ArcMD/internal/prefs"
 	"github.com/Ciao1019/ArcMD/internal/search"
 	"github.com/Ciao1019/ArcMD/internal/space"
+	"github.com/Ciao1019/ArcMD/internal/templates"
 	"github.com/Ciao1019/ArcMD/internal/trashbin"
 	"github.com/Ciao1019/ArcMD/internal/uistate"
 	"github.com/Ciao1019/ArcMD/internal/vault"
 	"github.com/egoist/mygo"
 	_ "github.com/egoist/mygo/locales/zh-Hans"
+	_ "github.com/egoist/mygo/locales/zh-Hant"
 	"github.com/egoist/mygo/ui"
 )
 
 // Version is ArcMD's version, which plugins' engines are checked against.
-const Version = "0.8.3"
+const Version = "0.8.4"
 
 // Config says where ArcMD keeps its files.
 type Config struct {
@@ -103,10 +107,20 @@ type App struct {
 	// again (bookmarks.go).
 	bookmarkGen uint64
 
+	// Knowledge cards index, modal/picker state, and virtual image holders (cards.go).
+	cardIndex   *cards.Index
+	cardGen     uint64
+	cardUI      cardLibraryState
+	cardModal   cardModalState
+	cardPicker  cardPickerState
+	cardImgDocs map[string]*document
+
 	cfg                 Config
 	startupPending      string
 	win                 *mygo.Window
 	testCaptionWindow   captionWindow
+	tray                *mygo.Tray
+	trayFailed          bool
 	quitting            bool
 	hideAfterFullScreen bool
 	store               *space.Store
@@ -174,9 +188,16 @@ type App struct {
 	// sidebarHidden folds the sidebar away with ⌘\; it peeks out
 	// over the content while the pointer is at the window's edge.
 	sidebarHidden bool
-	peek          bool
-	peekLeave     time.Time
-	peekMenus     int // mounted root menus in the floating sidebar
+	sidebarResize sidebarResize
+	// windowWidth is the last known window width, so layout can clamp the
+	// sidebar outside a view callback without calling ui.Current.
+	windowWidth float32
+	// dockWidth is the sidebar column's animated width. A drag jumps it
+	// so the edge follows the pointer instead of easing over the fold.
+	dockWidth *ui.Animated
+	peek      bool
+	peekLeave time.Time
+	peekMenus int // mounted root menus in the floating sidebar
 	// renaming is the path of the file or folder whose name is being
 	// edited in the sidebar, and newName the name typed.
 	renaming      string
@@ -233,6 +254,8 @@ type App struct {
 	dividerY     float32
 	rows         []rowFrame
 	slot         slotState
+	dragOffset   ui.Point // press within the sidebar row, after its indent
+	dragPose     *ui.Signal[dragCardPose]
 	dragGrab     dragGrab
 	dragSettle   dragSettle
 	fileDrop     fileDropState
@@ -587,10 +610,14 @@ func (a *App) Run() error {
 	mygo.App.OnQuitCanceled(func() {
 		a.quitting = false
 	})
+	mygo.App.OnWindowAllClosed(func() {
+		if runtime.GOOS != "darwin" && a.tray == nil {
+			mygo.App.Quit()
+		}
+	})
 	if runtime.GOOS == "darwin" {
 		// Standard macOS lifecycle: closing all windows with ⌘W or the red
 		// button leaves ArcMD running in the Dock until ⌘Q.
-		mygo.App.OnWindowAllClosed(func() {})
 		mygo.App.OnActivate(func(hasVisibleWindows bool) {
 			if !hasVisibleWindows {
 				a.showMainWindow()
@@ -689,6 +716,7 @@ func (a *App) Run() error {
 				a.hideAfterFullScreen = false
 				if !a.quitting {
 					a.win.Hide()
+					a.refreshTrayMenu()
 				}
 			}
 		})
@@ -711,10 +739,12 @@ func (a *App) Run() error {
 				event.PreventDefault()
 			}
 		})
+		a.syncTray()
 	})
 	err := mygo.App.Run()
 	a.clearStartupGuard()
 	a.stopAgentIPC()
+	a.destroyTray()
 	return err
 }
 
@@ -739,6 +769,8 @@ type mainWindow interface {
 	Show()
 	Hide()
 	Focus()
+	Restore()
+	IsMinimized() bool
 	IsFullScreen() bool
 	SetFullScreen(bool)
 }
@@ -754,23 +786,19 @@ func (a *App) showMain(w mainWindow) {
 		return
 	}
 	a.hideAfterFullScreen = false
+	if w.IsMinimized() {
+		w.Restore()
+	}
 	w.Show()
 	w.Focus()
+	a.refreshTrayMenu()
 }
 
-// closeMain flushes unsaved state when the main window is asked to close. On
-// macOS, closing the window with ⌘W or the red close button hides it so the
-// app stays running in the Dock until an explicit Quit (⌘Q).
-func (a *App) closeMain(w mainWindow, goos string) bool {
+// hideMain flushes autosaved documents and hides the main window without
+// tearing down background services (IPC, file watches, or plugins).
+func (a *App) hideMain(w mainWindow) bool {
 	if a.autosaveEnabled() {
 		if !a.flush() {
-			if w != nil {
-				a.showMain(w)
-			}
-			return false
-		}
-	} else if a.quitting || goos != "darwin" {
-		if !a.confirmLeaveDocs(a.residentDocuments(), func() { a.retryCloseMain(w, goos) }) {
 			if w != nil {
 				a.showMain(w)
 			}
@@ -782,23 +810,53 @@ func (a *App) closeMain(w mainWindow, goos string) bool {
 		a.saveState()
 	}
 	a.flushReadingPositions()
-	if goos == "darwin" && !a.quitting {
-		if w != nil {
-			if w.IsFullScreen() {
-				a.hideAfterFullScreen = true
-				w.SetFullScreen(false)
-			} else {
-				w.Hide()
-			}
+	if w != nil {
+		if w.IsFullScreen() {
+			a.hideAfterFullScreen = true
+			w.SetFullScreen(false)
+		} else {
+			w.Hide()
 		}
-		return false
 	}
+	a.refreshTrayMenu()
+	return false
+}
+
+// closeMain flushes unsaved state when the main window is asked to close. On
+// macOS, or when close-to-tray is active on Linux/Windows, closing the main
+// window hides it so the app stays running until an explicit Quit.
+func (a *App) closeMain(w mainWindow, goos string) bool {
+	if !a.quitting && a.closeToTrayFor(goos) {
+		return a.hideMain(w)
+	}
+	if a.autosaveEnabled() {
+		if !a.flush() {
+			if w != nil {
+				a.showMain(w)
+			}
+			return false
+		}
+	} else {
+		quitting := a.quitting
+		if !a.confirmLeaveDocs(a.residentDocuments(), func() { a.retryCloseMain(w, goos, quitting) }) {
+			if w != nil {
+				a.showMain(w)
+			}
+			return false
+		}
+	}
+	a.finishSpaceEdit()
+	if a.captureSplits() {
+		a.saveState()
+	}
+	a.flushReadingPositions()
 	a.cancelPDF()
 	a.cancelLongImage()
 	a.cancelDOCX()
 	a.clearDBThumbCache("")
 	a.stopAgentIPC()
 	a.closePlugins()
+	a.destroyTray()
 	return true
 }
 
@@ -1905,6 +1963,20 @@ func (a *App) movedImpl(sp *space.Space, from, to string, refreshTree, relinkSec
 		delete(sp.ExternalFiles, from)
 	}
 	_ = history.Move(a.historyRoot(sp), from, to)
+	if !sp.IsExternal() {
+		var cErr error
+		if vault.IsDocument(from) && vault.IsDocument(to) {
+			cErr = comments.RenameDoc(sp.Root, from, sp.Root, to)
+		} else {
+			cErr = comments.MoveDir(sp.Root, from, sp.Root, to)
+			if cErr == nil {
+				cErr = comments.RenameDoc(sp.Root, from, sp.Root, to)
+			}
+		}
+		if cErr != nil {
+			a.notify("迁移评论失败：%v", cErr)
+		}
+	}
 	a.state.Renamed(sp.ID, from, to)
 	a.invalidateResolvedImages()
 	a.invalidateConflictsCache()
@@ -1916,6 +1988,7 @@ func (a *App) movedImpl(sp *space.Space, from, to string, refreshTree, relinkSec
 	a.followOpen(sp.ID, from, sp.ID, to)
 	a.followSplitPaths(sp.ID, from, sp.ID, to)
 	a.followDatabaseRecordMove(sp, from, to)
+	a.followCardSourceMove(sp, from, to)
 	a.saveState()
 	if refreshTree {
 		a.refreshTree()
@@ -2186,16 +2259,33 @@ func (a *App) trash(rel string) {
 	if a.autosaveEnabled() && !a.flush() {
 		return
 	}
-	kept, ok := a.keepDeleted(sp.ID, sp.Name, sp.Root, rel)
+	kept, ok, commentArchID, kErr := a.keepDeletedChecked(sp.ID, sp.Name, sp.Root, rel)
+	if kErr != nil {
+		a.notify("将 %s 移到废纸篓失败：%v", path.Base(rel), kErr)
+		return
+	}
 	a.releasePDFHandles(sp, rel)
 	if err := a.trashDocOrItem(sp, rel, p); err != nil {
 		a.reopenResidentPDFs(sp, rel)
 		if ok {
 			a.bin.Forget(kept)
 		}
+		if !sp.IsExternal() && commentArchID != "" {
+			comments.DiscardTrashBackup(sp.Root, commentArchID)
+		}
 		a.notify("将 %s 移到废纸篓失败。%v", path.Base(rel), err)
 		return
 	}
+	a.forgetRemovedFile(sp, rel)
+	a.invalidateConflictsCache()
+	a.saveState()
+	a.refreshTree()
+	if ok {
+		a.offerUndo(i18n.T("已移到废纸篓"), path.Base(rel), func() { a.restoreDeleted(kept) })
+	}
+}
+
+func (a *App) forgetRemovedFile(sp *space.Space, rel string) {
 	for _, d := range a.residentDocuments() {
 		if d.space == sp && within(d.rel, rel) {
 			a.replaceReferences(d, nil)
@@ -2205,12 +2295,6 @@ func (a *App) trash(rel string) {
 	a.forgetCopied(sp.ID, rel)
 	a.state.Forget(sp.ID, rel)
 	a.forgetReadingPositions(sp.ID, rel)
-	a.invalidateConflictsCache()
-	a.saveState()
-	a.refreshTree()
-	if ok {
-		a.offerUndo(i18n.T("已移到废纸篓"), path.Base(rel), func() { a.restoreDeleted(kept) })
-	}
 }
 
 // revealInFinder shows the file or folder at rel of the active space in
@@ -2345,6 +2429,8 @@ func (a *App) applyLanguage() {
 		tag = a.systemLanguage
 	}
 	i18n.SetLanguage(tag)
+	templates.English = i18n.English()
+	templates.Traditional = i18n.Traditional()
 	if a.state != nil {
 		if sp := a.state.Get(space.ExternalID); sp != nil {
 			sp.Name = i18n.T("外部空间")
@@ -2356,4 +2442,5 @@ func (a *App) applyLanguage() {
 	} else if a.win != nil {
 		mygo.App.SetLocale(locale)
 	}
+	a.refreshTrayMenu()
 }

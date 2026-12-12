@@ -1,6 +1,7 @@
 package app
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -8,8 +9,235 @@ import (
 	"time"
 
 	"github.com/Ciao1019/ArcMD/internal/space"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
+
+// Follow the painted title, including the first lift and the handoff on drop.
+// The window's system appearance can be the opposite of the sidebar's space.
+func TestSidebarDragFrames(t *testing.T) {
+	for _, appearance := range []string{space.AppearanceLight, space.AppearanceDark} {
+		t.Run(appearance, func(t *testing.T) {
+			a, tt := newTestApp(t)
+			tt.Resize(1000, 680)
+			tt.SetDark(appearance == space.AppearanceLight)
+			sp := a.state.ActiveSpace()
+			sp.SetTheme(space.Theme{Colors: []string{"#ef8992"}, Intensity: .85, Appearance: appearance})
+			a.state.Favorites = nil
+			sp.Pin("Journal", 0)
+			const title = "File label"
+			const rel = "📝 " + title + ".md"
+			if err := os.WriteFile(filepath.Join(sp.Root, rel), []byte("body"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			a.refreshTree()
+			settle(tt)
+			bounds := func(label string) ui.Rect {
+				t.Helper()
+				r, ok := tt.Find(label)
+				if !ok {
+					t.Fatalf("missing %q", label)
+				}
+				return r
+			}
+			// Count glyph pixels against the empty part of the same row. A label
+			// can be present in the tree and still paint white on a pale card.
+			titleAt := func(stage string) ui.Point {
+				t.Helper()
+				r := bounds(title)
+				img := tt.Image()
+				pixel := func(x, y int) style.Color {
+					c := img.RGBAAt(x, y)
+					return style.RGB(c.R, c.G, c.B)
+				}
+				bg := pixel(int(r.X)+82, int(r.Center().Y))
+				ink := 0
+				for y := int(r.Y); y < int(r.Y+r.H); y++ {
+					for x := int(r.X); x < int(r.X)+60; x++ {
+						if contrastRatio(pixel(x, y), bg) >= 3 {
+							ink++
+						}
+					}
+				}
+				if ink < 15 {
+					t.Fatalf("%s: painted title lost contrast (%d ink pixels)", stage, ink)
+				}
+				if dir := os.Getenv("ARCMD_SNAPSHOT"); dir != "" && stage != "" {
+					writePNG(t, filepath.Join(dir, "row-"+appearance+"-"+stage+".png"), img)
+				}
+				return ui.Point{X: r.X, Y: r.Y}
+			}
+			distance := func(p, q ui.Point) float64 { return math.Hypot(float64(p.X-q.X), float64(p.Y-q.Y)) }
+			row, label := bounds("📝 "+title), bounds(title)
+			press := ui.Point{X: row.X + 100, Y: row.Y + 9}
+			tt.Press(press, 0)
+			move := ui.Point{X: press.X + 18, Y: press.Y - 11}
+			tt.MoveTo(move)
+			if p := titleAt("lift"); distance(p, ui.Point{X: label.X + 18, Y: label.Y - 11}) > 1 {
+				t.Fatalf("title jumped when picked up: %v", p)
+			}
+			if appearance == space.AppearanceLight {
+				tt.Advance(dragLiftDur)
+				titleAt("held")
+			}
+			move = ui.Point{X: press.X + 28, Y: bounds("Welcome").Y + 3}
+			tt.MoveTo(move)
+			at := titleAt("moving")
+			if distance(at, ui.Point{X: label.X + move.X - press.X, Y: label.Y + move.Y - press.Y}) > 1 {
+				t.Fatalf("floating title lost its grab offset: %v", at)
+			}
+			lift := a.dragPose.Peek().lift
+			tt.Release(move)
+			if p := titleAt("release"); distance(at, p) > 1 || a.dragPose.Peek().lift != lift {
+				t.Fatalf("discontinuous release: %v (lift %g) to %v (lift %g)", at, lift, p, a.dragPose.Peek().lift)
+			}
+			var frames []ui.Point
+			for range 16 {
+				tt.Frame()
+				frames = append(frames, titleAt(""))
+			}
+			end := titleAt("landed")
+			row = bounds("📝 " + title)
+			if a.dragSettle.active || !row.Contains(end) || distance(at, end) < 10 || distance(frames[1], end) < 1 {
+				t.Fatalf("expected a glide from %v into %v, got %v", at, row, frames)
+			}
+			gap := distance(at, end)
+			for _, p := range frames {
+				next := distance(p, end)
+				if next > gap+0.75 {
+					t.Fatalf("title moved away from the destination: %v", frames)
+				}
+				gap = next
+			}
+		})
+	}
+}
+
+func TestSidebarDragHighlightedAndSiblingSlide(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		highlighted bool
+	}{
+		{name: "highlighted", highlighted: true},
+		{name: "plain", highlighted: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, tt := newTestApp(t)
+			tt.Resize(1000, 680)
+			tt.SetDark(true)
+			sp := a.state.ActiveSpace()
+			sp.SetTheme(space.Theme{Colors: []string{"#ef8992"}, Intensity: .85, Appearance: space.AppearanceLight})
+			sp.Pin("Journal", 0)
+			a.state.Favorites = nil
+			const title = "Drag target"
+			const rel = title + ".md"
+			if err := os.WriteFile(filepath.Join(sp.Root, "Alpha.md"), []byte("# Alpha\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(sp.Root, rel), []byte("# Target\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			a.refreshTree()
+			if tc.highlighted {
+				a.open(rel)
+			} else {
+				a.open("Welcome.md")
+			}
+			settle(tt)
+
+			bounds := func(label string) ui.Rect {
+				t.Helper()
+				r, ok := tt.Find(label)
+				if !ok {
+					t.Fatalf("missing %q", label)
+				}
+				return r
+			}
+			checkCard := func(stage string) {
+				t.Helper()
+				r := bounds(title)
+				img := tt.Image()
+				at := func(x, y int) style.Color {
+					c := img.RGBAAt(x, y)
+					return style.RGB(c.R, c.G, c.B)
+				}
+				bg := at(int(r.X)+90, int(r.Center().Y))
+				ink := 0
+				for y := int(r.Y); y < int(r.Y+r.H); y++ {
+					for x := int(r.X); x < int(r.X)+70; x++ {
+						if contrastRatio(at(x, y), bg) >= 3 {
+							ink++
+						}
+					}
+				}
+				if ink < 15 {
+					t.Fatalf("%s: painted card title lost contrast (%d ink pixels)", stage, ink)
+				}
+				if stage == "lift" {
+					// Sample pure sidebar chrome right below the lifted card's row.
+					chrome := at(int(r.X)+90, int(r.Y+r.H)+12)
+					dr := int(bg.R) - int(chrome.R)
+					dg := int(bg.G) - int(chrome.G)
+					db := int(bg.B) - int(chrome.B)
+					if dr*dr+dg*dg+db*db < 150 {
+						t.Fatalf("lift card fill is nearly transparent (card=%v, chrome=%v)", bg, chrome)
+					}
+				}
+				if dir := os.Getenv("ARCMD_SNAPSHOT"); dir != "" && stage != "" {
+					writePNG(t, filepath.Join(dir, "drag-"+tc.name+"-"+stage+".png"), img)
+				}
+			}
+
+			alphaBefore := bounds("Alpha")
+			row := bounds(title)
+			press := ui.Point{X: row.X + 70, Y: row.Y + row.H/2}
+			tt.Press(press, 0)
+			// Move > dragStart vertically while staying close so lift starts at ~0.
+			tt.MoveTo(ui.Point{X: press.X, Y: press.Y - 6})
+			if !a.dragGrab.active || a.dragGrab.rel != rel {
+				t.Fatalf("expected active drag for %s, got %+v", rel, a.dragGrab)
+			}
+			checkCard("lift")
+
+			// Drag across Alpha.md's top edge so Alpha slides down smoothly rather than snapping.
+			tt.MoveTo(ui.Point{X: press.X, Y: alphaBefore.Y + 2})
+			tt.Advance(64 * time.Millisecond)
+			tt.Frame()
+			alphaMid := bounds("Alpha")
+			targetY := alphaBefore.Y + a.sidebarRowHeight() + rowGap
+			if alphaMid.Y <= alphaBefore.Y+0.5 || alphaMid.Y >= targetY-0.5 {
+				t.Fatalf("expected sibling Alpha to glide smoothly between %.1f and %.1f, got %.1f", alphaBefore.Y, targetY, alphaMid.Y)
+			}
+			tt.Advance(listAnim.Duration)
+			tt.Frame()
+			alphaDone := bounds("Alpha")
+			if math.Abs(float64(alphaDone.Y-targetY)) > 1 {
+				t.Fatalf("expected sibling Alpha at %.1f after settle, got %.1f", targetY, alphaDone.Y)
+			}
+			checkCard("moving")
+
+			// Drag pointer out into the right document pane; card must keep following.
+			outside := ui.Point{X: 520, Y: alphaBefore.Y + 20}
+			tt.MoveTo(outside)
+			if math.Abs(float64(a.dragGrab.x+a.dragGrab.grabX-outside.X)) > 1 || math.Abs(float64(a.dragGrab.y+a.dragGrab.grabY-outside.Y)) > 1 {
+				t.Fatalf("card stalled outside sidebar: grab=(%g,%g) offset=(%g,%g) pointer=%v", a.dragGrab.x, a.dragGrab.y, a.dragGrab.grabX, a.dragGrab.grabY, outside)
+			}
+
+			// Return over Alpha's top and release.
+			dropPt := ui.Point{X: press.X, Y: alphaBefore.Y + 2}
+			tt.MoveTo(dropPt)
+			tt.Release(dropPt)
+			checkCard("release")
+
+			tt.Advance(dragSettleDur + 30*time.Millisecond)
+			tt.Frame()
+			if a.dragSettle.active {
+				t.Fatal("dragSettle did not finish")
+			}
+			checkCard("landed")
+		})
+	}
+}
 
 // rootNames is the active space's root as the sidebar shows it.
 func rootNames(a *App) []string {

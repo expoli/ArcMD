@@ -988,6 +988,38 @@ func formatPluginInfoOutput(w io.Writer, res any) {
 	}
 }
 
+func formatPluginUpdateOutput(w io.Writer, m map[string]any) {
+	items := sliceVal(m, "plugins")
+	if len(items) == 0 {
+		fmt.Fprintln(w, "(no plugins installed)")
+		return
+	}
+	rows := make([][]string, 0, len(items))
+	for _, raw := range items {
+		p, _ := raw.(map[string]any)
+		if p == nil {
+			continue
+		}
+		ver := strVal(p, "fromVersion")
+		if to := strVal(p, "toVersion"); to != "" && to != ver {
+			ver = ver + " -> " + to
+		}
+		status := strVal(p, "status")
+		detail := ""
+		if added := strSliceVal(p, "addedPermissions"); len(added) > 0 {
+			detail = "new permissions: " + strings.Join(added, ", ")
+		}
+		if status == "requires_confirmation" {
+			detail = strings.TrimSpace(detail + "  Review in Library > Plugins.")
+		}
+		if errMsg := strVal(p, "error"); errMsg != "" {
+			detail = errMsg
+		}
+		rows = append(rows, []string{strVal(p, "id"), strVal(p, "name"), ver, status, detail})
+	}
+	writeTable(w, []string{"ID", "NAME", "VERSION", "STATUS", "NOTES"}, rows)
+}
+
 func formatTrashListOutput(w io.Writer, res any, totalOnly bool) {
 	m := normalizeMap(res)
 	items := sliceVal(m, "items")

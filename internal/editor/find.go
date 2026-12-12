@@ -6,6 +6,7 @@ package editor
 
 import (
 	"fmt"
+	"math"
 	"slices"
 	"sort"
 	"strings"
@@ -241,31 +242,42 @@ func (e *Editor) showMatch() {
 
 // replaceCurrent replaces the current match and moves on to the next.
 func (e *Editor) replaceCurrent() {
+	e.UnmarkText()
+	e.refreshMatches()
 	f := &e.find
-	if f.current >= len(f.matches) {
+	if e.ReadOnly || f.current >= len(f.matches) {
 		return
 	}
-	m := f.matches[f.current]
-	e.UnmarkText()
-	e.Engine.Replace(m.Start, m.End, f.with)
+	e.replaceMatch(f.matches[f.current])
 	e.sync()
 	e.refreshMatches()
 	if len(f.matches) > 0 {
+		// Resume after the inserted text, even when it contains the query.
+		next := sort.Search(len(f.matches), func(i int) bool { return f.matches[i].Start >= e.Caret })
+		f.current = next % len(f.matches)
 		e.showMatch()
 	}
 }
 
+// Each replacement takes the formatting of its own match. Literal replacement
+// also keeps Markdown prefixes in the replacement field from changing block types.
+func (e *Editor) replaceMatch(m ui.TextInputRange) {
+	e.Explicit = false
+	e.Engine.ReplaceLiteral(m.Start, m.End, e.find.with)
+}
+
 // replaceAll replaces every match as one step of the undo history.
 func (e *Editor) replaceAll() {
+	e.UnmarkText()
+	e.refreshMatches()
 	f := &e.find
-	if len(f.matches) == 0 {
+	if e.ReadOnly || len(f.matches) == 0 {
 		return
 	}
-	e.UnmarkText()
-	matches := append([]ui.TextInputRange(nil), f.matches...)
+	matches := slices.Clone(f.matches)
 	e.Engine.Edit(func() {
 		for i := len(matches) - 1; i >= 0; i-- {
-			e.Engine.Replace(matches[i].Start, matches[i].End, f.with)
+			e.replaceMatch(matches[i])
 		}
 	})
 	e.sync()
@@ -309,8 +321,29 @@ func (e *Editor) findShortcuts() {
 	})
 }
 
+// FindReplaceToggle is the disclosure shared by the rich-text and source find bars.
+func FindReplaceToggle(expanded bool, shortcut string, pg Page) ui.Element {
+	label := i18n.T("展开替换")
+	angle := float32(0)
+	if expanded {
+		label = i18n.T("收起替换")
+		angle = 90
+	}
+	tip := label
+	if !expanded && shortcut != "" {
+		tip += " (" + shortcut + ")"
+	}
+	toggle := ui.ButtonBase().Key("find-toggle").Label(label).Tooltip(tip).KeepFocus().
+		Style(s.Height(26), s.Padding(0, 5), s.Gap(2), s.Radius(5), s.NoShrink(true), s.Cursor(s.CursorPointer), s.Hover(s.Background(pg.Hover)))
+	toggle.Children(func() {
+		ui.Icon(iconChevronRight).Style(s.FontSize(12), s.TextColor(pg.CodeText), s.Rotate(angle), ui.Animate(&ui.Transition{Pose: true, Animation: ui.Snappy}))
+		ui.Text(label).Style(s.FontSize(12), s.TextColor(pg.CodeText), s.NoWrap(true))
+	})
+	return toggle
+}
+
 // findBox is the find (and replace) box at the page's top right.
-func (e *Editor) findBox() {
+func (e *Editor) findBox(paneWidth func() float32) {
 	f := &e.find
 	if !f.open {
 		return
@@ -318,6 +351,7 @@ func (e *Editor) findBox() {
 	e.refreshMatches()
 
 	pg := e.page
+	focusWith := f.replace && !f.focus && f.query != ""
 	button := func(key, label string, icon *ui.SVG, on bool) ui.Element {
 		b := ui.ButtonBase().Key(key).Style(s.Width(24), s.Height(24)).Style(s.Radius(4), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer)).Label(label).Tooltip(label).KeepFocus()
 		b.Style(s.Hover(s.Background(pg.Hover)))
@@ -338,32 +372,25 @@ func (e *Editor) findBox() {
 		return in
 	}
 	// Not e.popover: its fields must take the keyboard.
-	box := ui.Column().Key("find-box").Style(s.Position(s.Absolute), s.Right(e.findBoxRight()), s.Top(12), s.Width(404), s.Padding(8), s.Gap(8), s.Background(pg.Popover), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(8), s.Shadow(s.BoxShadow{X: 0, Y: 4, Blur: 16, Spread: 0, Color: s.Palette.Text.Alpha(.12)})).
+	box := ui.Column().Key("find-box").Style(s.Position(s.Absolute), s.Top(12), s.Padding(8), s.Gap(8), s.Background(pg.Popover), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(8), s.Shadow(s.BoxShadow{X: 0, Y: 4, Blur: 16, Spread: 0, Color: s.Palette.Text.Alpha(.12)})).
+		Style(s.Dynamic(func() s.Attr {
+			right := e.findBoxRight()
+			return s.Of(s.Right(right), s.Width(min(404, max(0, paneWidth()-right-8))))
+		})).
 		Style(s.Of(ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut}, Colors: true, Opacity: true, Pose: true}), s.Enter(s.Opacity(0), s.Scale(0.98), s.Y(-3))))
 	box.Children(func() {
 		ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-			toggleBtn := ui.ButtonBase().Key("find-toggle").Style(s.Width(24), s.Height(24)).Style(s.Radius(4), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer)).Label(i18n.T("切换替换 (⇧⌘H)")).Tooltip(i18n.T("切换替换 (⇧⌘H)")).KeepFocus().Disabled(e.ReadOnly)
-			toggleBtn.Style(s.Hover(s.Background(pg.Hover)))
-			if f.replace {
-				toggleBtn.Style(s.Background(pg.Hover))
-			}
-			rot := float32(0)
-			if f.replace {
-				rot = 90
-			}
-			toggleBtn.Children(func() {
-				ui.Box().Key("chev").Style(s.Width(16), s.Height(16)).Style(s.Align(s.Center), s.Justify(s.Center)).Style(s.Rotate(rot), ui.Animate(&ui.Transition{Pose: true, Animation: ui.Snappy})).Children(func() {
-					ui.Icon(iconChevronRight).Style(s.FontSize(16), s.TextColor(pg.CodeText))
-				})
-			})
-			toggleBtn.OnClick(func() {
-				f.replace = !f.replace
-				e.invalidate()
-			})
-			query := field("find-query", i18n.T("查找"), &f.query, f.focus)
-			f.focus = false
+			query := field("find-query", i18n.T("查找"), &f.query, false)
 			query.OnChange(func() { e.refreshMatches(); e.invalidate() })
 			query.OnSubmit(func() { e.stepMatch(1); e.invalidate() })
+			ui.Effect(func() {
+				e.mount.revision.Get()
+				if f.focus {
+					f.focus = false
+					query.ReplaceText(0, math.MaxInt, f.query)
+					query.Focus()
+				}
+			})
 			count := func() string {
 				e.mount.revision.Get()
 				e.refreshMatches()
@@ -385,6 +412,13 @@ func (e *Editor) findBox() {
 				e.stepMatch(1)
 				e.invalidate()
 			})
+			if !e.ReadOnly {
+				FindReplaceToggle(f.replace, e.binding("replace").Label(), pg).OnClick(func() {
+					f.replace = !f.replace
+					f.focus = !f.replace || f.query == ""
+					e.invalidate()
+				})
+			}
 			button("find-close", i18n.T("关闭查找 (Esc)"), iconClose, false).OnClick(func() {
 				e.closeFind()
 				e.invalidate()
@@ -393,9 +427,9 @@ func (e *Editor) findBox() {
 		if !f.replace {
 			return
 		}
-		ui.Row().Key("replace-row").Style(s.Gap(6), s.Align(s.Center), s.Padding(0, 0, 0, 30)).
+		ui.Row().Key("replace-row").Style(s.Gap(6), s.Align(s.Center)).
 			Style(s.Of(ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut}, Position: true, Size: true, Colors: true, Shadow: true, Opacity: true, Pose: true}), s.Enter(s.Opacity(0), s.Y(-3)))).Children(func() {
-			with := field("find-with", i18n.T("替换为"), &f.with, false)
+			with := field("find-with", i18n.T("替换为"), &f.with, focusWith)
 			with.OnSubmit(func() { e.replaceCurrent(); e.invalidate() })
 			for _, b := range []struct {
 				label string

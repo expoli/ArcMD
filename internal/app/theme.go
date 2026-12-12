@@ -627,7 +627,7 @@ func dragCardColors(t *ui.Theme, l spaceLook) dragCardLook {
 		}
 	}
 	return dragCardLook{
-		fill:      face.Mix(white, 0.86).Alpha(0.97),
+		fill:      face.Mix(white, 0.34).Alpha(0.97),
 		rim:       black.Alpha(0.10),
 		shadow:    black.Alpha(0.16),
 		badgeFill: black.Alpha(0.08),

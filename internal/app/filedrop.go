@@ -139,11 +139,19 @@ func existingSpaceRel(sp *space.Space, dir, src string) (string, bool) {
 // dir of sp (or registers dropped files in the external space), skipping
 // unsupported entries with a notice, then opens the first imported document.
 func (a *App) importDroppedFiles(sp *space.Space, dir string, paths []string) {
+	if rel := a.importDroppedPaths(sp, dir, paths); rel != "" {
+		a.openIn(sp, rel)
+	}
+}
+
+// importDroppedPaths imports a batch without navigating away from the editor.
+// Window drops may register other files in the external space in the same batch.
+func (a *App) importDroppedPaths(sp *space.Space, dir string, paths []string) string {
 	if sp == nil || len(paths) == 0 {
-		return
+		return ""
 	}
 	if a.autosaveEnabled() && !a.flush() {
-		return
+		return ""
 	}
 	var created, existing, skipped []string
 	var createdDirs, existingDirs []string
@@ -211,7 +219,7 @@ func (a *App) importDroppedFiles(sp *space.Space, dir string, paths []string) {
 		}
 	}
 	if len(created) == 0 && len(existing) == 0 {
-		return
+		return ""
 	}
 	if len(created) > 0 {
 		expandDirChain(sp, dir)
@@ -260,8 +268,8 @@ func (a *App) importDroppedFiles(sp *space.Space, dir string, paths []string) {
 		if len(created) > 0 && !a.now.IsZero() {
 			a.fileDrop.landAt = a.now
 		}
-		a.openIn(sp, firstDoc)
 	}
+	return firstDoc
 }
 
 func (a *App) firstImportedDoc(sp *space.Space, rels []string, dirs map[string]bool) string {
@@ -346,41 +354,95 @@ func (a *App) pickAndImportFolder() {
 	}()
 }
 
-// handleEditorFileDrop routes files dropped onto an open document editor:
-// images keep inline insertion, Markdown/MDZ/folder drops import into the
-// active space, and remaining drops fall back to insertImages (PDF/book blocks
-// or skip notice).
-func (a *App) handleEditorFileDrop(paths []string, at int) {
-	hasImage, hasImportable := false, false
-	sp := a.state.ActiveSpace()
-	allowDir := sp != nil && !sp.IsExternal()
-	for _, p := range paths {
-		info, err := os.Stat(p)
-		if err != nil {
-			continue
-		}
-		if info.IsDir() {
-			if allowDir {
-				hasImportable = true
-			}
-			continue
-		}
-		if !info.Mode().IsRegular() {
-			continue
-		}
-		if isImage(p) {
-			hasImage = true
-			break
-		}
-		if isMarkdownFile(p) || vault.IsMDZ(p) {
-			hasImportable = true
-		}
-	}
-	if hasImage || !hasImportable {
-		a.insertImages(paths, at)
+// Window and editor drops open out-of-space Markdown files in place. Sidebar
+// drops retain explicit import semantics. Register the whole batch before
+// navigating once, so a pending save decision applies to the entire drop.
+func (a *App) handleWindowOrEditorFileDrop(sp *space.Space, dir string, paths []string) {
+	if sp == nil || len(paths) == 0 {
 		return
 	}
-	a.importDroppedFiles(sp, a.currentDir(), paths)
+	if sp.IsExternal() {
+		a.importDroppedFiles(sp, dir, paths)
+		return
+	}
+	var external, imported []string
+	firstExternal, firstImport := len(paths), len(paths)
+	for i, p := range paths {
+		if isMarkdownFile(p) {
+			full, err := filepath.Abs(p)
+			if err == nil {
+				full, err = filepath.EvalSymlinks(full)
+			}
+			if err == nil && isMarkdownFile(full) {
+				if info, err := os.Stat(full); err == nil && info.Mode().IsRegular() {
+					if owner, _ := a.folderSpaceForFile(full); owner == nil {
+						firstExternal = min(firstExternal, i)
+						external = append(external, full)
+						continue
+					}
+				}
+			}
+		}
+		if info, err := os.Stat(p); err == nil && (info.IsDir() || info.Mode().IsRegular() && isImportableDoc(p)) {
+			firstImport = min(firstImport, i)
+		}
+		imported = append(imported, p)
+	}
+	if len(external) == 0 {
+		a.importDroppedFiles(sp, dir, imported)
+		return
+	}
+	if !a.confirmNavigation(func() { a.handleWindowOrEditorFileDrop(sp, dir, paths) }) {
+		return
+	}
+	ext, err := a.externalSpace()
+	if err != nil {
+		a.notify("无法打开文件。%v", err)
+		return
+	}
+	regularRel := a.importDroppedPaths(sp, dir, imported)
+	externalRel := a.importDroppedPaths(ext, "", external)
+	if externalRel != "" && (firstExternal < firstImport || regularRel == "") {
+		a.showSystemDocument(ext, externalRel)
+	} else if regularRel != "" {
+		a.openIn(sp, regularRel)
+	}
+}
+
+// handleEditorFileDrop routes files dropped onto an open document editor:
+// images keep inline insertion, external .md files open in place, folders and
+// other importable docs import into the active space, and remaining drops fall
+// back to insertImages (PDF/book blocks or skip notice).
+func (a *App) handleEditorFileDrop(paths []string, at int) {
+	sp := a.state.ActiveSpace()
+	// In a picture drop, keep the existing inline PDF/book and skip-notice
+	// behavior. Route real Markdown files separately so they are not lost.
+	var markdown, others []string
+	hasImage, hasFolder := false, false
+	for _, p := range paths {
+		info, err := os.Stat(p)
+		if err == nil && info.Mode().IsRegular() {
+			if isMarkdownFile(p) || vault.IsMDZ(p) {
+				markdown = append(markdown, p)
+				continue
+			}
+			hasImage = hasImage || isImage(p)
+		} else if err == nil && info.IsDir() && sp != nil && !sp.IsExternal() {
+			hasFolder = true
+		}
+		others = append(others, p)
+	}
+	switch {
+	case hasImage:
+		a.insertImages(others, at)
+		if len(markdown) != 0 {
+			a.handleWindowOrEditorFileDrop(sp, a.currentDir(), markdown)
+		}
+	case len(markdown) != 0 || hasFolder:
+		a.handleWindowOrEditorFileDrop(sp, a.currentDir(), paths)
+	default:
+		a.insertImages(paths, at)
+	}
 }
 
 // applyImportPulse animates a freshly imported sidebar row sliding in and
@@ -450,9 +512,11 @@ func (a *App) fileDropOverlayView() {
 			}
 			sp := a.state.ActiveSpace()
 			external := sp != nil && sp.IsExternal()
-			windowHint := i18n.T("支持文件夹、Markdown (.md)、PDF、HTML 和 EPUB")
+			windowTitle := fmt.Sprintf(i18n.T("松手打开或导入到「%s」"), name)
+			windowHint := i18n.T("外部 .md 原位打开，文件夹与其它文档导入")
 			sidebarHint := i18n.T("文件夹 / .md / .pdf 等")
 			if external {
+				windowTitle = fmt.Sprintf(i18n.T("松手导入到「%s」"), name)
 				windowHint = i18n.T("仅支持 Markdown (.md)、PDF、HTML 和 EPUB")
 				sidebarHint = i18n.T("仅支持 .md / .pdf / .html / .epub")
 			}
@@ -478,7 +542,7 @@ func (a *App) fileDropOverlayView() {
 						glyph.Draw(func(p *ui.Painter, r ui.Rect) {
 							paintFannedDocCards(p, r, t, cols, a.paperDark, v, 2.5*wave(p, 2.4))
 						})
-						ui.Textf(i18n.T("松手导入到「%s」"), name).
+						ui.Text(windowTitle).
 							Style(s.FontSize(15), s.FontWeight(600), s.TextColor(cols.title), s.SingleLine(true))
 						ui.Text(windowHint).
 							Style(s.FontSize(12), s.TextColor(cols.muted), s.SingleLine(true))
@@ -486,7 +550,7 @@ func (a *App) fileDropOverlayView() {
 				})
 			case fileDropSidebar, fileDropFolder:
 				root.Children(func() {
-					pill := ui.Row().Key("file-drop-pill").Style(s.Position(s.Absolute), s.Left(10), s.Bottom(56), s.Width(sidebarWidth-20), s.Padding(10, 12), s.Radius(12), s.Gap(10), s.Align(s.Center), s.Background(cols.fill), s.Shadow(s.BoxShadow{X: 0, Y: 8, Blur: 22, Spread: 0, Color: scaleAlpha(cols.shadow, v)}), s.Opacity(v)).Style(s.Translate(0, 8*(1-v)))
+					pill := ui.Row().Key("file-drop-pill").Style(s.Position(s.Absolute), s.Left(10), s.Bottom(56), s.Width(func() float32 { a.watchModel(); return max(80, a.sidebarPaneWidth()-20) }), s.Padding(10, 12), s.Radius(12), s.Gap(10), s.Align(s.Center), s.Background(cols.fill), s.Shadow(s.BoxShadow{X: 0, Y: 8, Blur: 22, Spread: 0, Color: scaleAlpha(cols.shadow, v)}), s.Opacity(v)).Style(s.Translate(0, 8*(1-v)))
 					pill.Draw(func(p *ui.Painter, r ui.Rect) {
 						p.Border(r, scaleAlpha(cols.rim, v), 1, 12)
 						inset := ui.Rect{X: r.X + 2.5, Y: r.Y + 2.5, W: max(0, r.W-5), H: max(0, r.H-5)}
@@ -507,7 +571,7 @@ func (a *App) fileDropOverlayView() {
 				})
 			case fileDropSpaceBar:
 				root.Children(func() {
-					pill := ui.Row().Key("file-drop-spacebar-pill").Style(s.Position(s.Absolute), s.Left(10), s.Bottom(48), s.Width(sidebarWidth-20), s.Padding(10, 12), s.Radius(12), s.Gap(10), s.Align(s.Center), s.Background(cols.fill), s.Shadow(s.BoxShadow{X: 0, Y: 8, Blur: 22, Spread: 0, Color: scaleAlpha(cols.shadow, v)}), s.Opacity(v)).Style(s.Translate(0, 8*(1-v)))
+					pill := ui.Row().Key("file-drop-spacebar-pill").Style(s.Position(s.Absolute), s.Left(10), s.Bottom(48), s.Width(func() float32 { a.watchModel(); return max(80, a.sidebarPaneWidth()-20) }), s.Padding(10, 12), s.Radius(12), s.Gap(10), s.Align(s.Center), s.Background(cols.fill), s.Shadow(s.BoxShadow{X: 0, Y: 8, Blur: 22, Spread: 0, Color: scaleAlpha(cols.shadow, v)}), s.Opacity(v)).Style(s.Translate(0, 8*(1-v)))
 					pill.Draw(func(p *ui.Painter, r ui.Rect) {
 						p.Border(r, scaleAlpha(cols.rim, v), 1, 12)
 						inset := ui.Rect{X: r.X + 2.5, Y: r.Y + 2.5, W: max(0, r.W-5), H: max(0, r.H-5)}

@@ -224,6 +224,12 @@ func (a *App) pdfOptionsFor(d *document) editor.PDFOptions {
 		Title:      d.title(),
 		Async:      a.win != nil,
 		RevealFile: revealFn,
+		CreateCardFromCrop: func(pngBytes []byte, extractedText string, pageIndex int) {
+			a.openCreateCardFromPDFCrop(d, pngBytes, extractedText, pageIndex)
+		},
+		RelatedCards:    func() []editor.RelatedCardItem { return a.relatedCardItemsForDoc(d) },
+		OpenRelatedCard: a.openRelatedCard,
+		CardGeneration:  a.cardGen,
 	}
 }
 

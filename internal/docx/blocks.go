@@ -151,8 +151,8 @@ func (e *exporter) renderBlocks(bw *blockWriter, bs []*document.Block, availWidt
 		case "table":
 			bw.writeTable(e.renderTableBlock(b, availWidthDxa, baseIndentDxa, rels, inFootnote))
 
-		case "columns":
-			tblXML, err := e.renderColumnsBlock(b, availWidthDxa, baseIndentDxa, rels, inFootnote)
+		case "columns", "blockquote":
+			tblXML, err := e.renderLayoutTable(b, availWidthDxa, baseIndentDxa, rels, inFootnote)
 			if err != nil {
 				return err
 			}
@@ -1151,8 +1151,13 @@ func (e *exporter) renderTableBlock(b *document.Block, availWidthDxa, baseIndent
 	return buf.String()
 }
 
-func (e *exporter) renderColumnsBlock(b *document.Block, availWidthDxa, baseIndentDxa int, rels *relsTable, inFootnote bool) (string, error) {
+func (e *exporter) renderLayoutTable(b *document.Block, availWidthDxa, baseIndentDxa int, rels *relsTable, inFootnote bool) (string, error) {
 	cols := b.Children
+	quoted := b.Kind == "blockquote"
+	if quoted {
+		// One cell gives all child paragraphs and lists a continuous left border.
+		cols = []*document.Block{b}
+	}
 	n := len(cols)
 	if n == 0 {
 		return `<w:tbl><w:tblPr><w:tblW w:w="9072" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="9072"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="9072" w:type="dxa"/></w:tcPr><w:p/></w:tc></w:tr></w:tbl>`, nil
@@ -1173,7 +1178,11 @@ func (e *exporter) renderColumnsBlock(b *document.Block, availWidthDxa, baseInde
 	}
 	buf.WriteString(`<w:tblBorders>`)
 	for _, edge := range []string{"top", "left", "bottom", "right", "insideH", "insideV"} {
-		writeBorderEdge(&buf, edge, borderSpec{val: "none", sz: 0, space: 0, color: "auto"})
+		border := borderSpec{val: "none", color: "auto"}
+		if quoted && edge == "left" {
+			border = borderSpec{val: "single", sz: 18, color: hexRGB(e.pal.QuoteBar)}
+		}
+		writeBorderEdge(&buf, edge, border)
 	}
 	buf.WriteString(`</w:tblBorders>`)
 	buf.WriteString(`<w:tblLayout w:type="fixed"/>`)
@@ -1190,7 +1199,9 @@ func (e *exporter) renderColumnsBlock(b *document.Block, availWidthDxa, baseInde
 	for ci, col := range cols {
 		cw := colWidths[ci]
 		leftMar, rightMar := 0, 0
-		if n > 1 {
+		if quoted {
+			leftMar = 240
+		} else if n > 1 {
 			if ci > 0 {
 				leftMar = halfGutterDxa
 			}

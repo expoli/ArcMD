@@ -5,12 +5,56 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/Ciao1019/ArcMD/internal/prefs"
 	"github.com/Ciao1019/ArcMD/internal/vault"
 	"github.com/egoist/mygo/ui"
 )
+
+func TestGeneratedChaptersReopenInHeadingOutline(t *testing.T) {
+	a, tt := newTestApp(t)
+	tt.Resize(1280, 820)
+	const file = "Recovered.md"
+	const source = "# Page\n\n<!-- arcmd:chapter {\"id\":\"a\",\"level\":1,\"title\":\"First\"} -->\n\n__Body__\n\n<!-- arcmd:chapter {\"id\":\"b\",\"level\":2,\"title\":\"Second\"} -->\n\nLast paragraph\n"
+	if err := vault.Write(root(a), file, source); err != nil {
+		t.Fatal(err)
+	}
+	a.refreshTree()
+	a.open(file)
+	a.setOutline(true)
+	settle(tt)
+	for _, title := range []string{"First", "Second"} {
+		if err := tt.Click("跳到 " + title); err != nil {
+			t.Fatalf("ordinary heading navigation: %v", err)
+		}
+	}
+	settle(tt)
+	if raw, err := vault.Read(root(a), file); err != nil || raw != source || a.doc.dirty() {
+		t.Fatalf("opening or navigating changed the saved document: %q, %v", raw, err)
+	}
+	if dir := os.Getenv("ARCMD_SNAPSHOT"); dir != "" {
+		savePNG(t, filepath.Join(dir, "recovered-heading-outline.png"), tt)
+	}
+	ed := a.doc.ed
+	last := ed.Doc.Blocks[len(ed.Doc.Blocks)-1]
+	caretOn(a, last.ID)
+	ed.ReplaceText(nil, "Edited ")
+	if !a.flush() {
+		t.Fatal("failed to save the edited document")
+	}
+	raw, err := vault.Read(root(a), file)
+	const want = "# Page\n\n## First\n\n__Body__\n\n### Second\n\nEdited Last paragraph\n"
+	if err != nil || raw != want {
+		t.Fatalf("saved Markdown: %q, %v", raw, err)
+	}
+	for _, cmd := range a.actions() {
+		if strings.HasPrefix(cmd.title, "章节：") {
+			t.Errorf("retired command still available: %q", cmd.title)
+		}
+	}
+}
 
 func TestOutlineStaysVisibleWhileTyping(t *testing.T) {
 	for _, tc := range []struct {

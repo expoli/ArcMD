@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Ciao1019/ArcMD/internal/comments"
 	"github.com/Ciao1019/ArcMD/internal/database"
 	model "github.com/Ciao1019/ArcMD/internal/document"
 	"github.com/Ciao1019/ArcMD/internal/editor"
@@ -891,11 +892,8 @@ func (a *App) ctlDocCreate(raw []byte) (any, error) {
 		}
 		if !existed {
 			var tmplDoc *model.Document
-			for _, t := range a.spaceTemplates(sp) {
-				if strings.EqualFold(t.Name, "日记") || strings.EqualFold(t.Name, "Daily") {
-					tmplDoc, _ = readTemplate(sp, t)
-					break
-				}
+			if t, ok := templates.FindDaily(a.spaceTemplates(sp)); ok {
+				tmplDoc, _ = readTemplate(sp, t)
 			}
 			initial := editor.ExportMarkdown(templates.Daily(tmplDoc, now))
 			if strings.TrimSpace(p.Content) != "" {
@@ -1815,12 +1813,18 @@ func (a *App) safeTrashInSpace(sp *space.Space, rel string) (map[string]any, err
 	if a.isLiveWindow() && !a.flush() {
 		return nil, errors.New(i18n.T("请先保存文档并解决文件冲突"))
 	}
-	kept, backedUp := a.keepDeleted(sp.ID, sp.Name, sp.Root, rel)
+	kept, backedUp, commentArchID, kErr := a.keepDeletedChecked(sp.ID, sp.Name, sp.Root, rel)
+	if kErr != nil {
+		return nil, kErr
+	}
 	a.releasePDFHandles(sp, rel)
 	if err := a.trashDocOrItem(sp, rel, full); err != nil {
 		a.reopenResidentPDFs(sp, rel)
 		if backedUp {
 			_ = a.bin.Forget(kept)
+		}
+		if !sp.IsExternal() && commentArchID != "" {
+			comments.DiscardTrashBackup(sp.Root, commentArchID)
 		}
 		return nil, err
 	}

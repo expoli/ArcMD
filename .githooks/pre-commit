@@ -1,0 +1,17 @@
+#!/bin/sh
+set -eu
+
+# Check the index so a partially staged file is checked as it will be committed.
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+if git diff --cached --quiet -- go.mod; then
+    git diff --cached --name-only --diff-filter=ACMRT -z -- '*.go' > "$tmp/paths"
+else
+    # A new Go version can change the formatting of untouched files.
+    git ls-files -z -- '*.go' > "$tmp/paths"
+fi
+[ -s "$tmp/paths" ] || exit 0
+
+git checkout-index --prefix="$tmp/tree/" -z --stdin < "$tmp/paths"
+git checkout-index --prefix="$tmp/tree/" -- go.mod tools/gofmt
+(cd "$tmp/tree" && ./tools/gofmt --check .)

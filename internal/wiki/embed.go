@@ -26,11 +26,46 @@ func isNonNoteEmbedTarget(target string) bool {
 	return false
 }
 
+const cardEmbedPrefix = "卡片/"
+
+// ParseCardRef parses a whole-card embed reference such as "卡片/费曼学习法"
+// (without a "#heading" fragment and excluding non-note media files).
+func ParseCardRef(raw string) (target string, ok bool) {
+	ref, _, _ := strings.Cut(strings.TrimSpace(raw), "|")
+	if strings.ContainsRune(ref, '#') {
+		return "", false
+	}
+	target = strings.TrimSpace(ref)
+	if target == "" || strings.ContainsAny(target, "[]\r\n\x00:") {
+		return "", false
+	}
+	norm := strings.TrimPrefix(strings.ReplaceAll(target, `\`, "/"), "/")
+	if !strings.HasPrefix(norm, cardEmbedPrefix) || len(norm) <= len(cardEmbedPrefix) || isNonNoteEmbedTarget(norm) {
+		return "", false
+	}
+	// Decode only characters escaped by card filenames. A percent-encoded
+	// slash never changes the directory being referenced.
+	target = strings.NewReplacer("%23", "#", "%5B", "[", "%5D", "]", "%7C", "|", "%25", "%").Replace(target)
+	return target, true
+}
+
+// IsCardEmbedRef reports whether raw is a whole knowledge-card embed reference.
+func IsCardEmbedRef(raw string) bool {
+	_, ok := ParseCardRef(raw)
+	return ok
+}
+
 func ParseSectionRef(raw string) (target, heading string, ok bool) {
 	ref, _, _ := strings.Cut(strings.TrimSpace(raw), "|")
 	target, heading, ok = strings.Cut(ref, "#")
+	if !ok {
+		if cardTarget, isCard := ParseCardRef(raw); isCard {
+			return cardTarget, "", true
+		}
+		return "", "", false
+	}
 	target, heading = strings.TrimSpace(target), strings.TrimSpace(heading)
-	if !ok || target == "" || heading == "" || strings.ContainsAny(target, "[]\r\n\x00:") || strings.ContainsAny(heading, "[]\r\n\x00") || isNonNoteEmbedTarget(target) {
+	if target == "" || heading == "" || strings.ContainsAny(target, "[]\r\n\x00:") || strings.ContainsAny(heading, "[]\r\n\x00") || isNonNoteEmbedTarget(target) {
 		return "", "", false
 	}
 	return target, heading, true

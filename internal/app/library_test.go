@@ -182,9 +182,18 @@ func TestDayLabel(t *testing.T) {
 // TestLibrarySnapshot renders the library's pages, for review.
 func TestLibrarySnapshot(t *testing.T) {
 	dir := snapshotDir(t, "set ARCMD_SNAPSHOT to render the library")
+	pages := []struct {
+		page libraryPage
+		name string
+	}{
+		{libSpaces, "library-spaces"},
+		{libCards, "library-cards"},
+		{libPlugins, "library-plugins"},
+		{libTrash, "library-trash"},
+	}
 	for _, dark := range []bool{false, true} {
-		for _, page := range []libraryPage{libSpaces, libPlugins, libTrash} {
-			name := []string{"library-spaces", "library-plugins", "library-trash"}[page]
+		for _, snapshot := range pages {
+			page, name := snapshot.page, snapshot.name
 			if dark {
 				name += "-dark"
 			}

@@ -72,3 +72,18 @@ func TestOpenEmbed(t *testing.T) {
 		t.Fatalf("Open link flagged as embed")
 	}
 }
+
+func TestCardEmbedReferences(t *testing.T) {
+	text := "![[卡片/费曼学习法]]\n![[卡片/费曼学习法|摘要]]\n![[卡片/photo.png]]"
+	refs := Embeds(text)
+	if len(refs) != 2 || refs[0].Target != "卡片/费曼学习法" || refs[0].Heading != "" || refs[1].Label != "摘要" {
+		t.Fatalf("unexpected card embeds: %+v", refs)
+	}
+	if !IsCardEmbedRef("卡片/费曼学习法") || IsCardEmbedRef("卡片/photo.png") || IsCardEmbedRef("笔记#标题") {
+		t.Fatalf("IsCardEmbedRef mismatch")
+	}
+	got, changed := Rename(text, "卡片/费曼学习法", "卡片/费曼技巧")
+	if !changed || got != "![[卡片/费曼技巧]]\n![[卡片/费曼技巧|摘要]]\n![[卡片/photo.png]]" {
+		t.Fatalf("card rename: %q", got)
+	}
+}

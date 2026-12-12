@@ -109,7 +109,7 @@ func minimapStyle(b *document.Block) (x0, x1 float32, tone minimapTone) {
 			return 0, 0, minimapToneNone
 		}
 		return .04, .96, minimapToneText
-	case "callout":
+	case "callout", "blockquote":
 		return .04, .96, minimapToneText
 	case "rule":
 		return 0, 1, minimapToneRule

@@ -40,6 +40,14 @@ const (
 	DefaultAssistantWidth float32 = 380
 )
 
+// File sidebar width bounds and default in DIPs; 0 in prefs.json means
+// DefaultSidebarWidth, the Zen-aligned 230.
+const (
+	MinSidebarWidth     float32 = 180
+	MaxSidebarWidth     float32 = 480
+	DefaultSidebarWidth float32 = 230
+)
+
 // Prefs are the preferences.
 type Prefs struct {
 	Version    int     `json:"version"`
@@ -59,8 +67,7 @@ type Prefs struct {
 	// NoDefaultTitle starts newly created blank documents with an empty
 	// paragraph instead of a default H1 page title.
 	NoDefaultTitle bool `json:"noDefaultTitle,omitempty"`
-	// ToolbarItems lists the quick-action IDs shown in the document toolbar,
-	// in user-chosen order.
+	// ToolbarItems lists quick actions and group separators in display order.
 	ToolbarItems []string `json:"toolbarItems,omitempty"`
 	// AutoSpace puts a space between Chinese and Latin text as it is typed.
 	AutoSpace bool `json:"autoSpace,omitempty"`
@@ -80,7 +87,7 @@ type Prefs struct {
 	// RecentCommands are the command bar's commands used last, latest
 	// first, which it lists first.
 	RecentCommands []string `json:"recentCommands,omitempty"`
-	// Language is the interface's language, "zh-Hans" or "en"; "" follows
+	// Language is the interface's language, "zh-Hans", "zh-Hant" or "en"; "" follows
 	// the system.
 	Language string `json:"language,omitempty"`
 	// Font is the body text's typeface, one of Fonts ("" the system's);
@@ -95,6 +102,8 @@ type Prefs struct {
 	OutlinePosition string  `json:"outlinePosition,omitempty"`
 	OutlineWidth    float32 `json:"outlineWidth,omitempty"`
 	AssistantWidth  float32 `json:"assistantWidth,omitempty"`
+	// SidebarWidth is the docked file sidebar's width. 0 keeps the default 230.
+	SidebarWidth float32 `json:"sidebarWidth,omitempty"`
 	// PreferPresetPaper uses the selected swatch's background even when
 	// style.json specifies a paper color. Other style fields still apply.
 	PreferPresetPaper bool `json:"preferPresetPaper,omitempty"`
@@ -122,6 +131,12 @@ type Prefs struct {
 	// a check finds one. When false (default), ArcMD notifies the user first
 	// and downloads only after they confirm in the update dialog.
 	AutoDownloadUpdate bool `json:"autoDownloadUpdate,omitempty"`
+	// PluginRegistryURL overrides the catalog; empty uses the official catalog.
+	PluginRegistryURL string `json:"pluginRegistryURL,omitempty"`
+	// AutoUpdatePlugins checks the selected plugin catalog in the background
+	// and automatically installs newer versions of installed plugins that do
+	// not request additional permissions.
+	AutoUpdatePlugins bool `json:"autoUpdatePlugins,omitempty"`
 	// PendingUpdate is the version ArcMD restarted to install; the launch
 	// that runs it says ArcMD was updated, then clears it.
 	PendingUpdate string `json:"pendingUpdate,omitempty"`
@@ -145,6 +160,27 @@ type Prefs struct {
 	PetCustomPos bool    `json:"petCustomPos,omitempty"`
 	PetPosX      float32 `json:"petPosX,omitempty"`
 	PetPosY      float32 `json:"petPosY,omitempty"`
+	// HideTrayIcon hides the system tray icon on Linux and Windows.
+	HideTrayIcon bool `json:"hideTrayIcon,omitempty"`
+	// CloseBehavior controls what closing the main window does on Linux and
+	// Windows: "" or "tray" hides to the system tray (when the tray icon is
+	// shown), while "quit" exits immediately.
+	CloseBehavior string `json:"closeBehavior,omitempty"`
+}
+
+// Close-window behaviors on platforms with a system tray.
+const (
+	CloseBehaviorTray = "tray"
+	CloseBehaviorQuit = "quit"
+)
+
+// EffectiveCloseBehavior returns CloseBehaviorQuit when CloseBehavior is
+// "quit", otherwise CloseBehaviorTray.
+func (p *Prefs) EffectiveCloseBehavior() string {
+	if p != nil && p.CloseBehavior == CloseBehaviorQuit {
+		return CloseBehaviorQuit
+	}
+	return CloseBehaviorTray
 }
 
 // AI write permission policies for the built-in Space Assistant.
@@ -293,13 +329,16 @@ var (
 	LineEndings      = []string{"", "lf", "crlf"}
 )
 
-// ValidToolbarItems are the quick-action IDs supported in the customizable
+// ToolbarSeparator is a visual divider. Each occurrence is an independent item.
+const ToolbarSeparator = "separator"
+
+// ValidToolbarItems are the item IDs supported in the customizable
 // document toolbar.
 var ValidToolbarItems = []string{
 	"table", "code-block", "link", "image", "math", "inline-math",
 	"callout", "task", "bullet", "numbered", "quote", "toggle",
 	"rule", "columns", "mermaid", "whiteboard", "bold", "italic",
-	"underline", "strike", "inline-code", "annotate", "source",
+	"underline", "strike", "inline-code", "annotate", "source", ToolbarSeparator,
 }
 
 var validToolbarItemSet = func() map[string]struct{} {
@@ -310,7 +349,7 @@ var validToolbarItemSet = func() map[string]struct{} {
 	return m
 }()
 
-// IsValidToolbarItem reports whether id is a valid customizable toolbar action.
+// IsValidToolbarItem reports whether id is a valid customizable toolbar item.
 func IsValidToolbarItem(id string) bool {
 	_, ok := validToolbarItemSet[id]
 	return ok
@@ -406,6 +445,30 @@ func (p *Prefs) EffectiveAssistantWidth() float32 {
 	return NormalizeAssistantWidth(p.AssistantWidth)
 }
 
+// NormalizeSidebarWidth clamps width to [MinSidebarWidth, MaxSidebarWidth]
+// rounded to whole DIPs, returning DefaultSidebarWidth for invalid or non-positive values.
+func NormalizeSidebarWidth(w float32) float32 {
+	if math.IsNaN(float64(w)) || math.IsInf(float64(w), 0) || w <= 0 {
+		return DefaultSidebarWidth
+	}
+	d := float32(math.Round(float64(w)))
+	if d < MinSidebarWidth {
+		return MinSidebarWidth
+	}
+	if d > MaxSidebarWidth {
+		return MaxSidebarWidth
+	}
+	return d
+}
+
+// EffectiveSidebarWidth returns the file sidebar width in DIPs (230 when unset).
+func (p *Prefs) EffectiveSidebarWidth() float32 {
+	if p == nil {
+		return DefaultSidebarWidth
+	}
+	return NormalizeSidebarWidth(p.SidebarWidth)
+}
+
 // OutlineOnRight reports whether the outline panel sits on the right side of the page.
 func (p *Prefs) OutlineOnRight() bool {
 	return p != nil && p.OutlinePosition == "right"
@@ -418,11 +481,14 @@ func (p *Prefs) normalize() {
 	if p.AI.WritePolicy != AIWriteAsk && p.AI.WritePolicy != AIWriteAuto {
 		p.AI.WritePolicy = ""
 	}
-	if p.Language != "zh-Hans" && p.Language != "en" {
+	if p.Language != "zh-Hans" && p.Language != "zh-Hant" && p.Language != "en" {
 		p.Language = ""
 	}
 	if p.LineEnding != "lf" && p.LineEnding != "crlf" {
 		p.LineEnding = ""
+	}
+	if p.CloseBehavior != CloseBehaviorTray && p.CloseBehavior != CloseBehaviorQuit {
+		p.CloseBehavior = ""
 	}
 	if _, ok := fontFamilies[p.Font]; !ok {
 		p.Font = ""
@@ -458,6 +524,14 @@ func (p *Prefs) normalize() {
 			p.AssistantWidth = w
 		}
 	}
+	if p.SidebarWidth != 0 {
+		w := NormalizeSidebarWidth(p.SidebarWidth)
+		if w == DefaultSidebarWidth {
+			p.SidebarWidth = 0
+		} else {
+			p.SidebarWidth = w
+		}
+	}
 	if !(p.FontSize >= 12 && p.FontSize <= 28) {
 		p.FontSize = 0
 	}
@@ -474,7 +548,7 @@ func (p *Prefs) normalize() {
 	}
 	p.CodeMaxHeight = sanitizeMaxHeight(p.CodeMaxHeight)
 	p.ImageMaxHeight = sanitizeMaxHeight(p.ImageMaxHeight)
-	p.ToolbarItems = normalizeToolbarItems(p.ToolbarItems)
+	p.ToolbarItems = NormalizeToolbarItems(p.ToolbarItems)
 	if d := strings.TrimSpace(p.SpacesDir); d != "" {
 		d = filepath.Clean(d)
 		if filepath.IsAbs(d) {
@@ -504,7 +578,9 @@ func clampUnitFloat32(v float32) float32 {
 	return v
 }
 
-func normalizeToolbarItems(items []string) []string {
+// NormalizeToolbarItems copies the supported items in order. Actions occur at
+// most once, while a separator can mark any number of group boundaries.
+func NormalizeToolbarItems(items []string) []string {
 	if len(items) == 0 {
 		return nil
 	}
@@ -514,7 +590,7 @@ func normalizeToolbarItems(items []string) []string {
 		if !IsValidToolbarItem(id) {
 			continue
 		}
-		if _, dup := seen[id]; dup {
+		if _, dup := seen[id]; dup && id != ToolbarSeparator {
 			continue
 		}
 		seen[id] = struct{}{}

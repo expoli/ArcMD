@@ -156,6 +156,12 @@ func (a *App) bookOptionsFor(d *document) editor.BookOptions {
 		},
 		LoadExternalImage: loadExtImg,
 		WebView:           webViewFn,
+		CreateCard: func(text, locator, label string) {
+			a.openCreateCardFromBook(d, text, locator, label)
+		},
+		RelatedCards:    func() []editor.RelatedCardItem { return a.relatedCardItemsForDoc(d) },
+		OpenRelatedCard: a.openRelatedCard,
+		CardGeneration:  a.cardGen,
 	}
 }
 

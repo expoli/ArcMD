@@ -221,7 +221,7 @@ func (m *MarkdownSourceMap) refineAnchorAtByte(docBlk, srcBlk *document.Block, s
 		if bestCol >= 0 && bestChild >= 0 {
 			m.refineAnchorAtByte(docBlk.Children[bestCol].Children[bestChild], srcBlk.Children[bestCol].Children[bestChild], bestSpan, targetByte, anchor)
 		}
-	case "toggle":
+	case "toggle", "blockquote":
 		childIdx := -1
 		var childSpan [2]int
 		for ci, srcChild := range srcBlk.Children {
@@ -229,7 +229,11 @@ func (m *MarkdownSourceMap) refineAnchorAtByte(docBlk, srcBlk *document.Block, s
 				break
 			}
 			if csp, ok := m.spanOf(srcChild); ok {
-				if csp[0] <= targetByte {
+				start := csp[0]
+				if docBlk.Kind == "blockquote" {
+					start = expandQuoteLineStart(m.source, sp[0], start)
+				}
+				if start <= targetByte {
 					childIdx, childSpan = ci, csp
 				} else {
 					break
@@ -398,7 +402,7 @@ func (m *MarkdownSourceMap) narrowAnchorSpan(docBlk, srcBlk *document.Block, lea
 					return childSpan, true
 				}
 			}
-		case "toggle":
+		case "toggle", "blockquote":
 			if leafID != docBlk.ID {
 				for i, child := range docBlk.Children {
 					if child != nil && (child.ID == leafID || blockContainsID(child, leafID)) && i < len(srcBlk.Children) {
@@ -679,6 +683,16 @@ func (m *MarkdownSourceMap) refineCaretOffset(docBlk, srcBlk *document.Block, sp
 			docChild := docBlk.Children[colIdx].Children[childIdx]
 			if childSpan, ok := m.spanOf(srcChild); ok {
 				return m.refineCaretOffset(docChild, srcChild, childSpan, leafID, utf16Off)
+			}
+		}
+		return sp[0]
+	case "blockquote":
+		for i, child := range docBlk.Children {
+			if i < len(srcBlk.Children) && blockContainsID(child, leafID) {
+				if childSpan, ok := m.spanOf(srcBlk.Children[i]); ok {
+					return m.refineCaretOffset(child, srcBlk.Children[i], childSpan, leafID, utf16Off)
+				}
+				break
 			}
 		}
 		return sp[0]

@@ -317,6 +317,9 @@ func (a *App) actions() []action {
 		}
 	}
 	cmd(i18n.T("切换侧边栏"), a.keyLabel("sidebar"), a.toggleSidebar)
+	if a.prefs != nil && a.prefs.SidebarWidth != 0 {
+		cmd(i18n.T("侧边栏：恢复默认宽度"), "", a.resetSidebarWidth)
+	}
 	cmd(i18n.T("资料库"), a.keyLabel("library"), a.toggleLibrary)
 	cmd(i18n.T("所有空间"), a.keyLabel("overview"), a.toggleOverview)
 	if active != nil && !active.IsExternal() {
@@ -327,6 +330,21 @@ func (a *App) actions() []action {
 		focus = i18n.T("退出专注模式")
 	}
 	cmd(focus, a.keyLabel("focus"), a.toggleFocus)
+	if a.doc != nil && a.doc.supportsComments() {
+		commentsCmd := i18n.T("打开评论")
+		if a.doc.commentsOpen {
+			commentsCmd = i18n.T("关闭评论")
+		}
+		cmd(commentsCmd, "", a.toggleCommentsPanel)
+		resolvedCmd := i18n.T("显示已解决评论")
+		if a.doc.commentsShowResolved {
+			resolvedCmd = i18n.T("隐藏已解决评论")
+		}
+		cmd(resolvedCmd, "", func() { a.toggleShowResolvedComments(a.doc) })
+	}
+	if sp := a.state.ActiveSpace(); sp != nil && !sp.IsExternal() {
+		cmd(i18n.T("重试恢复评论"), "", a.retryPendingCommentRestores)
+	}
 	if a.doc != nil && a.doc.isPDF() && a.doc.loadErr == nil {
 		outline := i18n.T("展开缩略图与目录")
 		if a.outlineOpen() {
@@ -528,6 +546,8 @@ func (a *App) actions() []action {
 	cmd(i18n.T("浏览器剪藏设置…"), "", func() { a.openSettings(tabAI) })
 	cmd(i18n.T("安装浏览器剪藏连接"), "", a.installClipperHostAction)
 	cmd(i18n.T("书签…"), a.keyLabel("bookmarks"), a.openBookmarks)
+	cmd(i18n.T("知识卡片库…"), "", a.openCardsLibrary)
+	cmd(i18n.T("新建知识卡片…"), "", a.openNewCardModal)
 	cmd(i18n.T("按标签浏览"), "#", func() { a.openPalette(); a.palette.query = "#" })
 	cmd(i18n.T("最近删除…"), "", a.openTrash)
 	if len(a.state.Spaces) > 1 {
@@ -695,6 +715,13 @@ func (a *App) actions() []action {
 				})
 			}
 		} else {
+			d := a.doc
+			if d.loadErr == nil && d.mindMap == nil {
+				cmd(i18n.T("查找"), a.keyLabel("find"), func() { a.openDocumentFind(d, false) })
+				if !d.ed.ReadOnly {
+					cmd(i18n.T("查找和替换"), a.keyLabel("replace"), func() { a.openDocumentFind(d, true) })
+				}
+			}
 			mode := i18n.T("Markdown 源码模式")
 			if a.doc.source {
 				mode = i18n.T("返回富文本编辑")
@@ -1082,7 +1109,6 @@ func (a *App) editorActions(cmd func(string, string, func())) {
 	cmd(lock, "", func() { ed.SetReadOnly(!ed.ReadOnly) })
 	cmd(i18n.T("阅读设置…"), "", func() { a.openSettings(tabAppearance) })
 	cmd(i18n.T("跳转脚注 / 返回正文"), "", func() { ed.FollowFootnote() })
-	cmd(i18n.T("查找"), a.keyLabel("find"), func() { ed.OpenFind(false) })
 	cmd(i18n.T("复制为纯文本"), a.keyLabel("copy-plain"), after(ed.CopyPlainText))
 	if ed.ReadOnly {
 		return
@@ -1093,7 +1119,6 @@ func (a *App) editorActions(cmd func(string, string, func())) {
 		numberingLabel = "关闭标题编号"
 	}
 	cmd(i18n.T(numberingLabel), "", after(func() { ed.SetHeadingNumbering(numbering) }))
-	cmd(i18n.T("查找和替换"), a.keyLabel("replace"), func() { ed.OpenFind(true) })
 	for _, n := range []int{500, 1000, 2000, 3000, 5000} {
 		cmd(fmt.Sprintf(i18n.T("字数目标：%d 字"), n), "", after(func() { ed.SetGoal(n) }))
 	}
@@ -1228,6 +1253,11 @@ func (a *App) editorActions(cmd func(string, string, func())) {
 	cmd(i18n.T("插入 PDF…"), "", a.pickPDFs)
 	cmd(i18n.T("插入 EPUB…"), "", a.pickEPUBFiles)
 	cmd(i18n.T("插入 HTML…"), "", a.pickHTMLFiles)
+	cmd(i18n.T("插入知识卡片…"), "", a.openCardPicker)
+	cmd(i18n.T("从选区创建知识卡片…"), "", func() {
+		body, blockID := ed.CardSelectionMarkdown()
+		a.openCreateCardFromSelection(a.doc, body, "", blockID)
+	})
 	if b := ed.Engine.LeafAt(ed.Caret).Block; b.Kind == "code" && !strings.EqualFold(strings.TrimSpace(b.Language), "mermaid") {
 		cmd(i18n.T("代码块：切换自动换行"), "", after(func() { ed.ToggleCodeWrap(b.ID) }))
 	}

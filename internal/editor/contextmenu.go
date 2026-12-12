@@ -778,6 +778,12 @@ func (e *Editor) bodyContextMenu(surface ui.Element, o Options, read func() stri
 						o.SaveImageAs(src)
 					})
 				}
+				if o.CreateCard != nil && src != "" {
+					cardIt, _ := menuRow(m.Item(), iconLayers, s.Color{}, i18n.T("创建知识卡片"), "", false, false)
+					cardIt.OnClick(func() {
+						o.CreateCard("", src, "")
+					})
+				}
 			}
 
 			// 3. Edit & replace.
@@ -1026,6 +1032,15 @@ func (e *Editor) bodyContextMenu(surface ui.Element, o Options, read func() stri
 					e.Focus()
 				})
 			}
+		}
+
+		if o.CreateCard != nil {
+			glassMenuSeparator(pal)
+			cardItem, _ := menuRow(m.Item(), iconLayers, s.Color{}, i18n.T("创建知识卡片"), "", false, false)
+			cardItem.OnClick(func() {
+				body, blockID := e.CardSelectionMarkdown()
+				o.CreateCard(body, "", blockID)
+			})
 		}
 
 		if o.OnAskAssistant != nil {

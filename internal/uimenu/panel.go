@@ -20,7 +20,10 @@ func Panel(t *ui.Theme) s.Attr {
 		shadow   s.Color
 	)
 	if t.Dark {
-		tint = s.RGBA(44, 47, 56, 0.44)
+		// ui.Menu/PopoverMenuButton only accept style.Attr (no backdrop blur
+		// Material), so keep the surface opaque to prevent underlying controls
+		// from bleeding through.
+		tint = s.RGB(44, 47, 56)
 		sheenTop = white.Alpha(0.11)
 		sheenBot = white.Alpha(0.01)
 		rimGrad = ui.LinearGradient{
@@ -33,7 +36,7 @@ func Panel(t *ui.Theme) s.Attr {
 		}
 		shadow = black.Alpha(0.50)
 	} else {
-		tint = white.Alpha(0.58)
+		tint = white
 		sheenTop = white.Alpha(0.42)
 		sheenBot = white.Alpha(0.06)
 		rimGrad = ui.LinearGradient{

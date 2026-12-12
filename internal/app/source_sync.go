@@ -3,7 +3,6 @@ package app
 import (
 	"math"
 	"sort"
-	"unicode/utf8"
 
 	"github.com/Ciao1019/ArcMD/internal/editor"
 	"github.com/egoist/mygo/ui"
@@ -320,5 +319,5 @@ func runeOffsetAtLine(text string, lineIdx int) int {
 			line++
 		}
 	}
-	return utf8.RuneCountInString(text)
+	return runes
 }

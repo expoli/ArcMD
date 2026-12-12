@@ -218,7 +218,11 @@ func (w *wasmInstance) Invoke(ctx context.Context, req Request) (*Response, erro
 	}
 	invCtx := context.WithValue(ctx, invCtxKey{}, inv)
 
-	stdout := &limitedBuffer{limit: maxPluginStdioBytes}
+	stdoutLimit := maxPluginStdioBytes
+	if w.hasPerm(PermUIPanel) {
+		stdoutLimit = MaxPanelStdoutBytes
+	}
+	stdout := &limitedBuffer{limit: stdoutLimit}
 	stderr := &limitedBuffer{limit: maxPluginStdioBytes}
 	modCfg := wazero.NewModuleConfig().
 		WithName("").
@@ -248,7 +252,7 @@ func (w *wasmInstance) Invoke(ctx context.Context, req Request) (*Response, erro
 		return nil, fmt.Errorf("plugin: %s: %w", w.installed.Manifest.ID, err)
 	}
 	if stdout.truncated {
-		return nil, fmt.Errorf("plugin: %s output exceeds %d bytes", w.installed.Manifest.ID, maxPluginStdioBytes)
+		return nil, fmt.Errorf("plugin: %s output exceeds %d bytes", w.installed.Manifest.ID, stdoutLimit)
 	}
 	rawOut := bytes.TrimSpace(stdout.buf.Bytes())
 	if len(rawOut) == 0 {
@@ -260,6 +264,9 @@ func (w *wasmInstance) Invoke(ctx context.Context, req Request) (*Response, erro
 	}
 	if !w.hasPerm(PermDocumentWrite) {
 		resp.Edits = nil
+	}
+	if err := ValidateResponse(*w.installed.Manifest, &resp); err != nil {
+		return nil, err
 	}
 	return &resp, nil
 }

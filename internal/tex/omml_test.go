@@ -288,6 +288,15 @@ func TestRunsStylesBoldAndText(t *testing.T) {
 		t.Errorf("allText = %q", got)
 	}
 
+	order, orderDOM := mustOMML(t, `{\rm A}\preceq\mathcal I\succeq I`, false)
+	if got := orderDOM.allText(); got != "A⪯ℐ⪰I" {
+		t.Errorf("matrix order text = %q", got)
+	}
+	if !strings.Contains(order, `<m:r><m:rPr><m:sty m:val="p"/></m:rPr><m:t>A</m:t></m:r>`) ||
+		!strings.Contains(order, `<m:r><m:t>I</m:t></m:r>`) {
+		t.Errorf("expected upright A within the group and default italic I afterwards: %s", order)
+	}
+
 	// Bold italic vs bold upright scoping.
 	boldOMML, _ := mustOMML(t, `\boldsymbol{x + \Gamma + 1}_i + y`, false)
 	if !strings.Contains(boldOMML, `<m:r><m:rPr><m:sty m:val="bi"/></m:rPr><m:t>x</m:t></m:r>`) {
@@ -626,13 +635,16 @@ func TestDelimitersMatricesAndRaggedPadding(t *testing.T) {
 
 func TestMultiLineEquationsAndTags(t *testing.T) {
 	// 1. Top-level multi-line with \\ and \\[8pt]
-	mlOMML, mlDOM := mustOMML(t, `a = b + c \\[8pt] d = e + f`, true)
+	mlOMML, mlDOM := mustOMML(t, `a = b + \rm c \\[8pt] d = e + f`, true)
 	eqArrs := mlDOM.findAll("eqArr")
 	if len(eqArrs) != 1 || len(eqArrs[0].Children) != 2 {
 		t.Fatalf("expected <m:eqArr> with 2 rows: %s", mlOMML)
 	}
 	if strings.Contains(mlDOM.allText(), "8pt") {
 		t.Fatalf("line break spacing leaked into text: %s", mlOMML)
+	}
+	if !strings.Contains(mlOMML, `<m:r><m:rPr><m:sty m:val="p"/></m:rPr><m:t>d</m:t></m:r>`) {
+		t.Errorf("the second line should inherit the upright font: %s", mlOMML)
 	}
 
 	// 2. Single-line \tag and \tag*

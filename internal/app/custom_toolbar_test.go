@@ -9,6 +9,8 @@ import (
 
 	"github.com/Ciao1019/ArcMD/internal/i18n"
 	"github.com/Ciao1019/ArcMD/internal/prefs"
+	"github.com/Ciao1019/ArcMD/internal/space"
+	"github.com/Ciao1019/ArcMD/internal/uitest"
 	"github.com/Ciao1019/ArcMD/internal/vault"
 	"github.com/egoist/mygo/ui"
 )
@@ -23,7 +25,7 @@ func TestCustomToolbarCatalogCoversAllValidItemsAndTranslations(t *testing.T) {
 		if !ok {
 			t.Fatalf("missing toolbarItemDef for %q", id)
 		}
-		if def.icon == nil || def.label == "" || def.group == "" {
+		if def.icon == nil && id != prefs.ToolbarSeparator || def.label == "" || def.group == "" {
 			t.Fatalf("incomplete toolbarItemDef for %q: %+v", id, def)
 		}
 	}
@@ -33,7 +35,8 @@ func TestCustomToolbarCatalogCoversAllValidItemsAndTranslations(t *testing.T) {
 		"自定义工具栏",
 		"自定义工具栏…",
 		"常用写作工具",
-		"当前工具栏顺序",
+		"工具栏预览",
+		"工具栏分隔符",
 		"更多快捷工具",
 		"新建文档默认使用一级标题",
 		"打开样式配置文件",
@@ -87,29 +90,19 @@ func TestCustomToolbarModalPresetReorderRemoveAndPersistence(t *testing.T) {
 		t.Fatalf("persisted toolbarItems = %v; want %v", saved.ToolbarItems, toolbarCommonPreset)
 	}
 
-	// Reorder: move 表格 right (index 0 -> 1), then move 代码块 right (index 0 -> 1, back to original).
-	if err := tt.Click("右移 表格"); err != nil {
-		t.Fatalf("click 右移 表格: %v", err)
-	}
-	tt.Frame()
+	// Move across the midpoint of a neighbor in either direction.
+	dragToolbarTool(t, tt, "表格（工具栏预览）", "代码块（工具栏预览）", .85)
 	if got := a.activeToolbarItems(); got[0] != "code-block" || got[1] != "table" {
-		t.Fatalf("after move right: %v", got)
+		t.Fatalf("after drag to the right: %v", got)
 	}
-	if err := tt.Click("左移 表格"); err != nil {
-		t.Fatalf("click 左移 表格: %v", err)
-	}
-	tt.Frame()
+	dragToolbarTool(t, tt, "表格（工具栏预览）", "代码块（工具栏预览）", .15)
 	if !slices.Equal(a.activeToolbarItems(), toolbarCommonPreset) {
-		t.Fatalf("after move left: %v", a.activeToolbarItems())
+		t.Fatalf("after drag to the left: %v", a.activeToolbarItems())
 	}
 
-	// Remove 高亮块 via × chip button.
-	if err := tt.Click("移除 高亮块"); err != nil {
-		t.Fatalf("click 移除 高亮块: %v", err)
-	}
-	tt.Frame()
-	if a.hasToolbarItem("callout") {
-		t.Fatalf("callout still active after remove: %v", a.activeToolbarItems())
+	dragToolbarTool(t, tt, "高亮块（工具栏预览）", "高亮块", .5)
+	if slices.Contains(a.activeToolbarItems(), "callout") {
+		t.Fatalf("callout still active after dropping on the catalog: %v", a.activeToolbarItems())
 	}
 
 	// Close with 完成 button.
@@ -300,12 +293,16 @@ func TestIssue92ToolbarAndHeadingSnapshots(t *testing.T) {
 
 	if toolbarOut != "" {
 		a, tt := newTestApp(t)
-		tt.Resize(1280, 860)
-		a.setToolbarItems([]string{"table", "code-block", "link", "image", "math", "callout", "bold", "source"})
-		a.openCustomToolbar()
-		for range 4 {
-			tt.Frame()
+		tt.Resize(1040, 764)
+		tt.SetScale(2)
+		if err := vault.Write(root(a), "写作笔记.md", "# 写作笔记\n"); err != nil {
+			t.Fatal(err)
 		}
+		a.refreshTree()
+		a.open("写作笔记.md")
+		a.setToolbarItems([]string{"source", "columns", "whiteboard", prefs.ToolbarSeparator, "table", "inline-code", prefs.ToolbarSeparator, "numbered"})
+		a.openCustomToolbar()
+		settle(tt)
 		if err := os.MkdirAll(filepath.Dir(toolbarOut), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -345,5 +342,233 @@ func TestIssue92ToolbarAndHeadingSnapshots(t *testing.T) {
 			t.Fatal(err)
 		}
 		savePNG(t, h2Out, tt)
+	}
+}
+
+// dragToolbarTool uses window coordinates because a drop on either half of a
+// tool selects a different gap, including the two sides of a narrow divider.
+func dragToolbarTool(t *testing.T, tt *ui.Tester, from, to string, fraction float32) {
+	t.Helper()
+	// Start a separate gesture at the settled controls. The hover tests
+	// exercise the positions in motion before a drop or cancellation.
+	tt.Advance(listAnim.Duration)
+	source, ok := tt.Find(from)
+	if !ok {
+		t.Fatalf("drag source %q missing", from)
+	}
+	target, ok := tt.Find(to)
+	if !ok {
+		t.Fatalf("drop target %q missing", to)
+	}
+	tt.Press(source.Center(), 0)
+	end := ui.Point{X: target.X + fraction*target.W, Y: target.Center().Y}
+	tt.MoveTo(end)
+	tt.Frame()
+	tt.Release(end)
+	tt.Frame()
+}
+
+func TestCustomToolbarDragsFromCatalogAndMovesIndividualDividers(t *testing.T) {
+	a, tt := newTestApp(t)
+	a.openCustomToolbar()
+	tt.Frame()
+	revision := a.doc.ed.Revision()
+	check := func(want ...string) {
+		t.Helper()
+		if got := a.activeToolbarItems(); !slices.Equal(got, want) {
+			t.Fatalf("toolbar = %v, want %v", got, want)
+		}
+		saved, err := a.prefStore.Load()
+		if err != nil || !slices.Equal(saved.ToolbarItems, want) {
+			t.Fatalf("persisted toolbar = %v, want %v (err %v)", saved, want, err)
+		}
+	}
+	if err := tt.Click("表格"); err != nil {
+		t.Fatal(err)
+	}
+	check()
+	dragToolbarTool(t, tt, "表格", "将工具或分隔符拖到这里", .5)
+	check("table")
+	dragToolbarTool(t, tt, "工具栏分隔符", "表格（工具栏预览）", .85)
+	dragToolbarTool(t, tt, "代码块", "工具栏分隔符 1（工具栏预览）", .85)
+	dragToolbarTool(t, tt, "工具栏分隔符", "代码块（工具栏预览）", .85)
+	dragToolbarTool(t, tt, "链接", "工具栏分隔符 2（工具栏预览）", .85)
+	check("table", "separator", "code-block", "separator", "link")
+	dragToolbarTool(t, tt, "工具栏分隔符 2（工具栏预览）", "表格（工具栏预览）", .15)
+	check("separator", "table", "separator", "code-block", "link")
+	dragToolbarTool(t, tt, "工具栏分隔符 1（工具栏预览）", "工具栏分隔符", .5)
+	check("table", "separator", "code-block", "link")
+
+	if err := tt.Click("表格（工具栏预览）"); err != nil {
+		t.Fatal(err)
+	}
+	dragToolbarTool(t, tt, "表格（工具栏预览）", "完成", .5)
+	check("table", "separator", "code-block", "link")
+	if a.doc.ed.Revision() != revision {
+		t.Fatal("arranging the toolbar edited the document")
+	}
+
+	if err := tt.Click("完成"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	divider, ok := tt.AccessByRole(ui.RoleSeparator, "工具栏分隔符")
+	if !ok {
+		t.Fatal("missing passive separator in the document toolbar")
+	}
+	table, tableOK := tt.Find("表格")
+	code, codeOK := tt.Find("代码块")
+	if !tableOK || !codeOK || !(table.X+table.W <= divider.Bounds.X && divider.Bounds.X+divider.Bounds.W <= code.X) {
+		t.Fatalf("incorrect order in live toolbar: table %v, divider %v, code %v", table, divider.Bounds, code)
+	}
+	tt.ClickAt(divider.Bounds.Center())
+	if a.doc.ed.Revision() != revision {
+		t.Fatal("clicking a divider edited the document")
+	}
+}
+
+func TestCustomToolbarKeyboardAndNarrowDialog(t *testing.T) {
+	a, tt := newTestApp(t)
+	tt.Resize(420, 660)
+	a.openCustomToolbar()
+	tt.Frame()
+	if err := tt.Focus("工具栏分隔符"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if !tt.Focused("工具栏分隔符 1（工具栏预览）") {
+		t.Fatal("keyboard add did not focus the new preview item")
+	}
+	if err := tt.Focus("表格"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Key(0, ui.KeySpace)
+	tt.Frame()
+	tt.Key(0, ui.KeyLeft)
+	tt.Frame()
+	if !slices.Equal(a.activeToolbarItems(), []string{"table", "separator"}) || !tt.Focused("表格（工具栏预览）") {
+		t.Fatalf("keyboard reorder lost focus or moved the wrong item: %v", a.activeToolbarItems())
+	}
+	tt.Key(0, ui.KeyBackspace)
+	tt.Frame()
+	if !tt.Focused("工具栏分隔符 1（工具栏预览）") {
+		t.Fatal("removing a tool lost keyboard focus")
+	}
+	tt.Key(0, ui.KeyDelete)
+	tt.Frame()
+	if !tt.Focused("工具栏分隔符") || len(a.activeToolbarItems()) != 0 {
+		t.Fatal("removing the last item did not return focus to the catalog")
+	}
+}
+
+func TestCustomToolbarInlineWidthIncludesNarrowDividers(t *testing.T) {
+	items := []string{"source", "separator", "table", "link", "separator", "math", "image"}
+	if n := toolbarInlineCount(items, minToolbarCardWidth); n != len(items) {
+		t.Fatalf("only %d of %d fitting items are inline", n, len(items))
+	}
+	if n := toolbarInlineCount(append(items, "code-block"), minToolbarCardWidth); n != 6 {
+		t.Fatalf("overflow should reserve one button, got %d inline", n)
+	}
+}
+
+func TestCustomToolbarDragIntoScrolledPreviewAndCancel(t *testing.T) {
+	a, tt := newTestApp(t)
+	tt.Resize(440, 680)
+	a.setToolbarItems(prefs.ValidToolbarItems)
+	a.openCustomToolbar()
+	settle(tt)
+	strip, ok := tt.AccessByRole(ui.RoleToolbar, "工具栏预览")
+	if !ok {
+		t.Fatal("missing preview")
+	}
+	tt.Scroll(strip.Bounds.Center(), 1200, 0)
+	settle(tt)
+	target, ok := tt.Find("源码模式（工具栏预览）")
+	if !ok || !strip.Bounds.Contains(target.Center()) {
+		t.Fatalf("right end did not scroll into view: target %v, strip %v", target, strip.Bounds)
+	}
+	from, ok := tt.Find("工具栏分隔符")
+	if !ok {
+		t.Fatal("missing divider tile")
+	}
+	end := ui.Point{X: target.X + target.W/4, Y: target.Center().Y}
+	before := slices.Clone(a.activeToolbarItems())
+	tt.Press(from.Center(), 0)
+	tt.MoveTo(end)
+	tt.Frame()
+	if !slices.Equal(before, a.activeToolbarItems()) {
+		t.Fatal("hover committed before release")
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Release(end)
+	tt.Frame()
+	if !a.toolbarModal.open || !slices.Equal(before, a.activeToolbarItems()) {
+		t.Fatal("Escape did not cancel just the drag")
+	}
+	dragToolbarTool(t, tt, "工具栏分隔符", "源码模式（工具栏预览）", .25)
+	want := slices.Insert(before, slices.Index(before, "source"), prefs.ToolbarSeparator)
+	if got := a.activeToolbarItems(); !slices.Equal(got, want) {
+		t.Fatalf("scrolled drop: got %v, want %v", got, want)
+	}
+}
+
+func TestCustomToolbarOverflowGroupsOnlyActions(t *testing.T) {
+	a, _ := newTestApp(t)
+	a.setToolbarItems([]string{"source", "table", "code-block", "columns", "whiteboard", "separator", "image", "separator", "link", "separator", "separator", "bold", "separator"})
+	tt := ui.NewTester(func() { a.customToolbarCorner(a.doc, minToolbarCardWidth) }, 640, 480)
+	tt.Frame()
+	if err := tt.Click("更多快捷工具"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if got, want := uitest.Menu(tt), []string{"图片", "链接", "粗体", "自定义工具栏…"}; !slices.Equal(got, want) {
+		t.Fatalf("overflow menu = %v, want %v", got, want)
+	}
+	separators := 0
+	for _, item := range tt.AccessAll() {
+		if item.Role == ui.RoleSeparator && item.Name == "" {
+			separators++
+		}
+	}
+	if separators != 3 {
+		t.Fatalf("two tool groups and Customize should be separated exactly once at each boundary: found %d dividers", separators)
+	}
+}
+
+func TestCustomToolbarNarrowDarkSnapshot(t *testing.T) {
+	dir := snapshotDir(t, "set ARCMD_SNAPSHOT to render the narrow toolbar picker")
+	a, tt := newTestApp(t)
+	a.state.ActiveSpace().SetTheme(space.Theme{Colors: []string{"#7394B5"}, Appearance: space.AppearanceDark, Intensity: .6})
+	tt.SetDark(true)
+	tt.Resize(420, 660)
+	a.setToolbarItems([]string{"table", "link", prefs.ToolbarSeparator, "source"})
+	a.openCustomToolbar()
+	settle(tt)
+	savePNG(t, filepath.Join(dir, "toolbar-narrow-dark.png"), tt)
+}
+
+func TestCustomToolbarOpenDialogResizesWithItsWindow(t *testing.T) {
+	a, tt := newTestApp(t)
+	tt.Resize(420, 660)
+	a.openCustomToolbar()
+	settle(tt)
+	for _, width := range []float32{420, 1040, 420} {
+		tt.Resize(width, 740)
+		settle(tt)
+		strip, ok := tt.AccessByRole(ui.RoleToolbar, "工具栏预览")
+		if !ok || strip.Bounds.X < 0 || strip.Bounds.X+strip.Bounds.W > width || (width == 1040 && strip.Bounds.W < 500) {
+			t.Fatalf("preview did not fit window %.0f: %v", width, strip.Bounds)
+		}
+		for _, item := range tt.AccessAll() {
+			if item.Role == ui.RoleDialog && (strip.Bounds.X < item.Bounds.X || strip.Bounds.X+strip.Bounds.W > item.Bounds.X+item.Bounds.W) {
+				t.Fatalf("preview %v escaped the dialog %v after resize to %.0f", strip.Bounds, item.Bounds, width)
+			}
+		}
+		table, ok1 := tt.Find("表格")
+		link, ok2 := tt.Find("链接")
+		if !ok1 || !ok2 || (link.Y == table.Y) != (width == 1040) {
+			t.Fatalf("catalog did not reflow at width %.0f: table %v link %v", width, table, link)
+		}
 	}
 }

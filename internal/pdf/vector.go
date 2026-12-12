@@ -254,8 +254,8 @@ func (vp *VectorPage) DrawCircle(cx, cy, r float64, fill, stroke [4]uint8, lineW
 }
 
 // DrawText draws vector outlined glyphs (with /ToUnicode support) positioned
-// from (x, baselineY). If targetW > 0, mild horizontal Tz scaling keeps long
-// or CJK lines cleanly inside their Native-UI measured box without clipping.
+// from (x, baselineY). A positive targetW fits math runs to their measured
+// advance. Prose uses mild horizontal scaling for small font differences.
 func (vp *VectorPage) DrawText(text string, x, baselineY, targetW, size float64, style TextStyle, c [4]uint8) {
 	vp.drawText(text, 0, x, baselineY, targetW, size, style, c)
 }
@@ -317,9 +317,8 @@ func (vp *VectorPage) drawText(text string, glyph rune, x, baselineY, targetW, s
 	tz := 100.0
 	if targetW > 0 && totalW > 0.1 {
 		ratio := targetW / totalW
-		if ratio < 1.0 && ratio >= 0.72 {
-			tz = 100.0 * ratio
-		} else if ratio > 1.0 && ratio <= 1.08 {
+		isMath := style.Family == FontMath || style.Family == FontMathItalic || style.Family == FontMathAMS
+		if isMath || (ratio >= 0.72 && ratio <= 1.08) {
 			tz = 100.0 * ratio
 		}
 	}

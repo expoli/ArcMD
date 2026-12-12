@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Ciao1019/ArcMD/internal/bookdoc"
+	"github.com/Ciao1019/ArcMD/internal/cards"
 	"github.com/Ciao1019/ArcMD/internal/database"
 	"github.com/Ciao1019/ArcMD/internal/dbview"
 	model "github.com/Ciao1019/ArcMD/internal/document"
@@ -74,6 +75,9 @@ func (a *App) resolveNoteSection(source *document, ref string) (*space.Space, st
 	target, heading, ok := wiki.ParseSectionRef(ref)
 	if !ok {
 		return nil, "", "", fmt.Errorf("%s", i18n.T("找不到引用文档"))
+	}
+	if heading == "" {
+		target = "/" + strings.TrimPrefix(target, "/")
 	}
 	sp, rel, err := a.resolveNoteTarget(source, target)
 	if err != nil {
@@ -275,15 +279,41 @@ func (a *App) loadNoteSectionWithMode(source *document, ref string, forPDF bool)
 		cached.lastUsed = a.noteCacheClock
 		a.noteCache[key] = cached
 	}
-	name := model.HeadingName(heading)
-	section, known := cached.sections[name]
-	if !known {
-		section, _ = cached.doc.NamedSection(heading)
-		cached.sections[name] = section
-	}
-	result := editor.NoteSection{Document: section, Revision: cached.revision, Key: key + "#" + name}
-	if section == nil {
-		return result, fmt.Errorf("%s: %s", i18n.T("找不到引用标题"), heading)
+	var section *model.Document
+	var result editor.NoteSection
+	if heading == "" && cards.IsCardPath(rel) {
+		section = cached.doc
+		result = editor.NoteSection{Document: section, Revision: cached.revision, Key: key}
+		idx := a.ensureCardIndex()
+		if card, ok := idx.FindByRel(sp.ID, rel); ok {
+			result.Card = &editor.CardEmbedMeta{
+				ID:          card.ID,
+				Title:       card.Title,
+				Kind:        card.Kind,
+				Tags:        card.Tags,
+				SourceLabel: card.Source.DisplayLabel(),
+				SourceKind:  card.Source.Kind,
+				HasSource:   !card.Source.Empty(),
+				ParseError:  card.ParseError,
+			}
+		} else {
+			result.Card = &editor.CardEmbedMeta{
+				Title: vault.Title(rel),
+				Kind:  cards.KindText,
+			}
+		}
+	} else {
+		name := model.HeadingName(heading)
+		var known bool
+		section, known = cached.sections[name]
+		if !known {
+			section, _ = cached.doc.NamedSection(heading)
+			cached.sections[name] = section
+		}
+		result = editor.NoteSection{Document: section, Revision: cached.revision, Key: key + "#" + name}
+		if section == nil {
+			return result, fmt.Errorf("%s: %s", i18n.T("找不到引用标题"), heading)
+		}
 	}
 	resource := cached.resource
 	loadImage := func(url string) editor.ImageResource { return a.imageResourceFor(resource, url) }

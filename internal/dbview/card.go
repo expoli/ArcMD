@@ -91,6 +91,15 @@ func attachRecordContextMenu(el ui.Element, st *State, rec *database.Record, opt
 		dbMenuItem(m, iconCopy, i18n.T("复制标题")).Shortcut(ui.Cmd, ui.KeyC).Disabled(title == "").OnClick(func() {
 			copyRecordTitle(st, rec, opts)
 		})
+		if !opts.ReadOnly && st != nil && st.Store != nil {
+			if db := st.Store.SchemaSnapshot(); db != nil {
+				if tp := db.TitleProperty(); tp != nil {
+					dbMenuItem(m, iconViewForm, i18n.T("重命名")).OnClick(func() {
+						st.StartEditCell(rec.ID, tp.ID, rec.Title)
+					})
+				}
+			}
+		}
 		if !opts.ReadOnly {
 			m.Separator()
 			dbDangerMenuItem(m, iconTrash, i18n.T("移到废纸篓")).OnClick(func() {
@@ -249,11 +258,25 @@ func renderCardTitleRow(
 					ui.Icon(iconFileDoc).Style(style.FontSize(13), style.TextColor(pal.TextMuted.Alpha(0.75)))
 				}
 			}
-			lbl := ui.Text(title).Style(style.FontSize(13.5), style.FontWeight(600), style.TextColor(pal.Text), style.MinWidth(0))
+			lbl := ui.Text(title).Style(style.FontSize(13.5), style.FontWeight(600), style.TextColor(pal.Text), style.Grow(1), style.MinWidth(0))
 			if wrapTitle {
 				lbl.Style(style.Wrap(true))
 			} else {
 				lbl.Style(style.SingleLine(true))
+			}
+			if !opts.ReadOnly && tp != nil {
+				editBtn := ui.Box().Key("card-edit:"+rec.ID).
+					Style(style.Width(20), style.Height(20), style.Radius(5), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true), style.Cursor(style.CursorPointer), style.Opacity(0.45), style.Hover(style.Opacity(1), style.Background(pal.RowHover))).
+					Tooltip(i18n.T("重命名"))
+				editBtn.Children(func() {
+					ui.Icon(iconViewForm).Style(style.FontSize(11.5), style.TextColor(pal.TextMuted))
+				})
+				editBtn.OnClick(func() {
+					if len(consumed) > 0 && consumed[0] != nil {
+						*consumed[0] = true
+					}
+					st.StartEditCell(rec.ID, tp.ID, rec.Title)
+				})
 			}
 		})
 	})

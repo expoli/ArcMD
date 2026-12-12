@@ -316,7 +316,10 @@ func TestSourceModeFindReplaceAndTabIndent(t *testing.T) {
 		t.Fatalf("expected 3 matches with '1 / 3', got %d texts=%q", len(a.doc.sourceFind.matches), tt.Texts())
 	}
 
-	a.doc.sourceFind.with = "bar"
+	if err := tt.Click("替换为"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("bar")
 	tt.Frame()
 	if err := tt.Click("替换"); err != nil {
 		t.Fatal(err)
@@ -338,6 +341,85 @@ func TestSourceModeFindReplaceAndTabIndent(t *testing.T) {
 	tt.Frame()
 	if a.doc.sourceFind.open {
 		t.Fatal("Escape did not close source find bar")
+	}
+	tt.Key(ui.Cmd, ui.KeyZ)
+	if a.doc.preview != "bar one\nfoo two\nfoo three\n" {
+		t.Fatalf("one undo should restore the batch: %q", a.doc.preview)
+	}
+}
+
+func TestSourceFindReplaceWithEmptyText(t *testing.T) {
+	a, tt := newTestApp(t)
+	if err := vault.Write(root(a), "Single.md", "待删"); err != nil {
+		t.Fatal(err)
+	}
+	a.open("Single.md")
+	tt.Key(ui.Cmd|ui.Shift, ui.KeyM)
+	tt.Key(ui.Cmd, ui.KeyF)
+	tt.Type("待删")
+	if err := tt.Click("展开替换"); err != nil {
+		t.Fatal(err)
+	}
+	if !tt.Focused("替换为") {
+		t.Fatal("expanding after a source search should focus the replacement")
+	}
+	if err := tt.Click("查找"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Key(ui.Cmd, ui.KeyA)
+	tt.Key(0, ui.KeyBackspace)
+	if len(a.doc.sourceFind.matches) != 0 {
+		t.Fatal("clearing the query left stale matches")
+	}
+	tt.Type("待删")
+	if err := tt.Click("全部替换"); err != nil {
+		t.Fatal(err)
+	}
+	if a.doc.preview != "" || len(a.doc.sourceFind.matches) != 0 || !tt.HasExactText("无匹配") {
+		t.Fatalf("deleting the last match left source %q, matches %v", a.doc.preview, a.doc.sourceFind.matches)
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Key(ui.Cmd, ui.KeyZ)
+	if a.doc.preview != "待删" {
+		t.Fatalf("undo did not restore source text: %q", a.doc.preview)
+	}
+}
+
+func TestDocumentReplaceMenuAndPalette(t *testing.T) {
+	for _, mode := range []string{"rich text", "source"} {
+		t.Run(mode, func(t *testing.T) {
+			_, tt := newTestApp(t)
+			if mode == "source" {
+				tt.Key(ui.Cmd|ui.Shift, ui.KeyM)
+			}
+			if err := tt.Click("更多"); err != nil {
+				t.Fatal(err)
+			}
+			if err := tt.Click("查找和替换"); err != nil {
+				t.Fatal(err)
+			}
+			tt.Frame()
+			if !tt.Focused("查找") || !tt.HasExactText("全部替换") {
+				t.Fatal("document menu did not open replace in the visible editor")
+			}
+			if err := tt.Click("替换为"); err != nil {
+				t.Fatal(err)
+			}
+			tt.Key(ui.Cmd|ui.Shift, ui.KeyH)
+			if !tt.Focused("查找") {
+				t.Fatal("reopening replace should return focus to the query")
+			}
+			tt.Key(0, ui.KeyEscape)
+
+			tt.Key(ui.Cmd, ui.KeyK)
+			tt.Type("查找和替换")
+			if err := tt.Click("查找和替换"); err != nil {
+				t.Fatal(err)
+			}
+			if !tt.Focused("查找") || !tt.HasExactText("全部替换") {
+				t.Fatal("command palette did not open replace in the visible editor")
+			}
+		})
 	}
 }
 

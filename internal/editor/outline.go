@@ -194,7 +194,7 @@ func (e *Editor) hasBookmarks() bool {
 	if len(e.bookmarks.marks) == 0 || e.bookmarks.toggle == nil {
 		return false
 	}
-	for _, b := range e.Doc.Blocks {
+	for b := range BookmarkBlocks(e.Doc.Blocks) {
 		if _, ok := e.bookmarks.marks[b.ID]; ok {
 			return true
 		}
@@ -215,7 +215,7 @@ func (e *Editor) outlineReserve(o Options) float32 {
 	}
 	was := s.mode
 	s.mode = outlineOff
-	if s.set != nil && (e.hasHeadings() || e.hasBookmarks()) {
+	if s.set != nil && (e.hasHeadings() || e.hasBookmarks() || e.hasRelatedCards()) {
 		s.mode = outlineFloating
 		minPage := float32(outlineMinPage)
 		unfolding := was == outlineFloating && s.open
@@ -719,6 +719,7 @@ func (e *Editor) outlineRows() {
 			}
 		})
 		e.bookmarkSection()
+		e.relatedCardsSection()
 	})
 }
 

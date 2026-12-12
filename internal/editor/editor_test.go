@@ -835,10 +835,12 @@ func TestFindAndReplace(t *testing.T) {
 	if e.find.current != 1 || !tt.HasText("2/3") {
 		t.Fatal("next", e.find.current)
 	}
-	tt.Click("切换替换 (⇧⌘H)")
-	tt.Frame()
-	if err := tt.Click("替换为"); err != nil {
+	if err := tt.Click("展开替换"); err != nil {
 		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.Focused("替换为") {
+		t.Fatal("expanding after a search should focus the replacement")
 	}
 	tt.Type("Pear")
 	if err := tt.Click("全部替换"); err != nil {
@@ -858,6 +860,83 @@ func TestFindAndReplace(t *testing.T) {
 	}
 	if got := findIn("aAa😀aa", "aa"); fmt.Sprint(got) != "[[0 2] [5 7]]" {
 		t.Fatal("findIn", got)
+	}
+}
+
+func TestReplaceCurrentSkipsInsertedMatches(t *testing.T) {
+	e, tt := newTester("🐈 cat and **CAT**")
+	focus(e, tt)
+	tt.Key(ui.Cmd|ui.Shift, ui.KeyH)
+	tt.Type("cat")
+	if err := tt.Click("替换为"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("🐈cat")
+	tt.Key(0, ui.KeyEnter)
+	if e.Text() != "🐈 🐈cat and CAT" || !tt.HasExactText("2/2") {
+		t.Fatalf("did not advance past the inserted match: %q, match %d", e.Text(), e.find.current)
+	}
+	if err := tt.Click("替换"); err != nil {
+		t.Fatal(err)
+	}
+	if got := ExportMarkdown(e.Doc); got != "🐈 🐈cat and **🐈cat**\n" || !tt.HasExactText("1/2") {
+		t.Fatalf("second replacement or wraparound failed: %q, match %d", got, e.find.current)
+	}
+}
+
+func TestReplaceAllUsesLiteralTextAndEachMatchStyle(t *testing.T) {
+	e, tt := newTester("cat one\n\n**cat** two\n\n[cat](https://example.com)")
+	original := e.Doc.Clone()
+	focus(e, tt)
+	tt.Key(ui.Cmd|ui.Shift, ui.KeyH)
+	tt.Type("cat")
+	if err := tt.Click("替换为"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("# ")
+	if err := tt.Click("全部替换"); err != nil {
+		t.Fatal(err)
+	}
+	blocks := e.Doc.Blocks
+	if e.Text() != "#  one\n#  two\n# " || blocks[0].Kind != "paragraph" ||
+		blocks[0].Runs[0].Style != (document.Style{}) || !blocks[1].Runs[0].Style.Bold ||
+		blocks[2].Runs[0].Style.Link != "https://example.com" {
+		t.Fatalf("replacement changed formatting: %s", ExportMarkdown(e.Doc))
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Key(ui.Cmd, ui.KeyZ)
+	if !reflect.DeepEqual(e.Doc, original) {
+		t.Fatal("one undo should restore all text and formatting")
+	}
+}
+
+func TestFindReplaceFitsNarrowPaneAndTracksLock(t *testing.T) {
+	e, tt := newTester("word")
+	focus(e, tt)
+	tt.Key(ui.Cmd, ui.KeyF)
+	tt.Resize(320, 500)
+	tt.Frame()
+	for _, name := range []string{"查找", "展开替换", "关闭查找 (Esc)"} {
+		r, ok := tt.Find(name)
+		if !ok || r.X < 0 || r.W < 18 || r.X+r.W > 320 {
+			t.Fatalf("%q outside the find bar: %+v", name, r)
+		}
+	}
+	e.SetReadOnly(true)
+	tt.Frame()
+	if tt.HasExactText("展开替换") || !tt.HasExactText("查找") {
+		t.Fatal("locking an open find bar should leave only search available")
+	}
+	e.SetReadOnly(false)
+	tt.Frame()
+	if err := tt.Click("展开替换"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("收起替换"); err != nil {
+		t.Fatal(err)
+	}
+	if tt.HasExactText("替换为") {
+		t.Fatal("collapsing replace should hide the replacement field")
 	}
 }
 

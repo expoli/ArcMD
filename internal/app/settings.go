@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -779,7 +780,35 @@ func (a *App) settingsGeneral(pal settingsLook) {
 	a.compactHeightRow(pal, "image-max-h", i18n.T("图片最大高度"), i18n.T("超出高度时折叠并支持块内滚动，可随时展开完整图片。"),
 		[]float32{0, 320, 480, 640}, &a.prefs.ImageMaxHeight, &a.imageMaxHBuf, &a.imageMaxHSynced)
 
+	if runtime.GOOS != "darwin" {
+		a.settingsTray(pal)
+	}
 	a.settingsUpdates(pal)
+}
+
+func (a *App) settingsTray(pal settingsLook) {
+	settingsSection(pal, i18n.T("窗口与托盘"), "")
+	showTray := !a.prefs.HideTrayIcon
+	settingsToggleRow(pal, "show-tray-icon", i18n.T("显示系统托盘图标"), i18n.T("在系统托盘常驻图标，方便快速唤出主窗口并保持本地服务在线。"), &showTray, func() {
+		a.prefs.HideTrayIcon = !showTray
+		a.savePrefs()
+		a.syncTray()
+	})
+	ui.DynamicOn(func() bool { a.watchModel(); return !a.prefs.HideTrayIcon }, func(visible bool) {
+		if !visible {
+			return
+		}
+		settingsDivider(pal)
+		closeToTray := a.prefs.EffectiveCloseBehavior() == prefs.CloseBehaviorTray
+		settingsToggleRow(pal, "close-to-tray", i18n.T("关闭主窗口时最小化到托盘"), i18n.T("点击关闭按钮时隐藏窗口到托盘，需从托盘菜单或快捷键退出应用；关闭后将直接退出。"), &closeToTray, func() {
+			if closeToTray {
+				a.prefs.CloseBehavior = prefs.CloseBehaviorTray
+			} else {
+				a.prefs.CloseBehavior = prefs.CloseBehaviorQuit
+			}
+			a.savePrefs()
+		})
+	})
 }
 
 func (a *App) lineEndingRow(pal settingsLook) {
@@ -988,14 +1017,14 @@ func (a *App) settingsAppearance(pal settingsLook) {
 
 	// Open hairline rows for typography & interface settings.
 	language := func() {
-		at := map[string]int{"": 0, "zh-Hans": 1, "en": 2}[a.prefs.Language]
+		at := map[string]int{"": 0, "zh-Hans": 1, "zh-Hant": 2, "en": 3}[a.prefs.Language]
 		ui.Row().Key("language").Style(style.Padding(14, 0), style.Gap(12), style.Align(style.Center)).Children(func() {
 			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2.5)).Children(func() {
 				ui.Text(i18n.T("界面语言")).Style(style.FontSize(13.5), style.FontWeight(500), style.TextColor(pal.text))
 				ui.Text(i18n.T("菜单栏在重新启动后切换。")).Style(style.FontSize(12), style.TextColor(pal.muted))
 			})
-			settingsSegmented(pal, "choice", i18n.T("界面语言"), &at, i18n.T("跟随系统"), "简体中文", "English").OnChange(func() {
-				a.prefs.Language = []string{"", "zh-Hans", "en"}[at]
+			settingsSegmented(pal, "choice", i18n.T("界面语言"), &at, i18n.T("跟随系统"), "简体中文", "繁體中文", "English").OnChange(func() {
+				a.prefs.Language = []string{"", "zh-Hans", "zh-Hant", "en"}[at]
 				a.savePrefs()
 				a.applyLanguage()
 			})
@@ -1096,7 +1125,7 @@ func (a *App) settingsAppearance(pal settingsLook) {
 			ui.Text(i18n.T("文档快捷工具栏")).Style(style.FontSize(13.5), style.FontWeight(500), style.TextColor(pal.text))
 			note := i18n.T("在文档右上角放置表格、代码块、链接、公式等常用按钮。")
 			if n := len(a.activeToolbarItems()); n > 0 {
-				note = fmt.Sprintf(i18n.T("已启用 %d 个快捷按钮"), n)
+				note = fmt.Sprintf(i18n.T("已启用 %d 项"), n)
 			}
 			ui.Text(note).Style(style.FontSize(12), style.LineHeight(1.45), style.TextColor(pal.muted))
 		})
@@ -1125,10 +1154,12 @@ func (a *App) settingsAppearance(pal settingsLook) {
 			a.prefs.FontSize, a.prefs.LineHeight, a.prefs.Font, a.prefs.Page, a.prefs.SidebarDensity, a.prefs.PaperPreset = 0, 0, "", "", "", ""
 			a.prefs.PreferPresetPaper = a.hasCustomPaper()
 			a.prefs.OutlineDensity, a.prefs.OutlinePosition, a.prefs.OutlineWidth = "", "", 0
+			a.prefs.SidebarWidth = 0
 			a.prefs.Minimap = false
 			a.styleCfg.mergedValid = false
 			a.pageWidthBeforeFull = ""
 			a.savePrefs()
+			a.jumpDockToSidebar()
 		})
 	})
 }
@@ -1256,6 +1287,11 @@ func (a *App) settingsUpdates(pal settingsLook) {
 	auto := a.prefs.AutoDownloadUpdate
 	settingsToggleRow(pal, "auto-update", i18n.T("自动在后台下载更新"), i18n.T("默认发现新版本时先提示你，点击后再下载；开启后将在后台静默下载，重启生效。"), &auto, func() {
 		a.toggleAutoUpdate()
+	})
+	settingsDivider(pal)
+	autoPlugins := a.prefs.AutoUpdatePlugins
+	settingsToggleRow(pal, "auto-update-plugins", i18n.T("自动更新插件"), i18n.T("后台检查所选目录并自动更新无新增权限的插件"), &autoPlugins, func() {
+		a.toggleAutoUpdatePlugins()
 	})
 	settingsDivider(pal)
 	ui.Row().Key("check").Style(style.Padding(14, 0), style.Gap(12), style.Align(style.Center)).Children(func() {

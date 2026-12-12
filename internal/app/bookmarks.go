@@ -16,7 +16,7 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// Bookmarks mark places in documents: top-level blocks, kept in
+// Bookmarks mark top-level blocks and individual items within quotes, kept in
 // spaces.json rather than in the document, so marking a place neither
 // edits the document nor converts a Markdown file. A bookmark finds its
 // block by ID; a document read afresh from Markdown has new IDs, so the
@@ -39,9 +39,8 @@ type docMarks struct {
 	excerptGen uint64
 }
 
-// topBlock is the top-level block of the document with the ID, or nil.
-func topBlock(d *document, id string) *model.Block {
-	for _, b := range d.ed.Doc.Blocks {
+func bookmarkBlockByID(d *document, id string) *model.Block {
+	for b := range editor.BookmarkBlocks(d.ed.Doc.Blocks) {
 		if b.ID == id {
 			return b
 		}
@@ -71,9 +70,9 @@ func (a *App) marksOf(d *document) map[string]string {
 		if b.Space != d.space.ID || b.Path != d.rel {
 			continue
 		}
-		blk := topBlock(d, b.Block)
+		blk := bookmarkBlockByID(d, b.Block)
 		if blk == nil && !mk.bound && b.Excerpt != "" {
-			for _, x := range d.ed.Doc.Blocks {
+			for x := range editor.BookmarkBlocks(d.ed.Doc.Blocks) {
 				if _, taken := m[x.ID]; !taken && a.state.BookmarkIndex(b.Space, b.Path, x.ID) < 0 && editor.BlockExcerpt(x) == b.Excerpt {
 					blk, b.Block, rebound = x, x.ID, true
 					break
@@ -110,7 +109,7 @@ func (a *App) syncExcerpts(d *document) {
 		if b.Space != d.space.ID || b.Path != d.rel {
 			continue
 		}
-		if blk := topBlock(d, b.Block); blk != nil {
+		if blk := bookmarkBlockByID(d, b.Block); blk != nil {
 			if ex := editor.BlockExcerpt(blk); ex != b.Excerpt {
 				b.Excerpt, changed = ex, true
 			}
@@ -128,14 +127,13 @@ func (a *App) bookmarksChanged() {
 	a.saveState()
 }
 
-// toggleBookmark marks the top-level block of the document, or takes its
-// bookmark away.
+// toggleBookmark adds or removes the mark at a reading position.
 func (a *App) toggleBookmark(d *document, id string) {
 	if d == nil || d.loadErr != nil {
 		return
 	}
 	if !a.state.RemoveBookmark(d.space.ID, d.rel, id) {
-		blk := topBlock(d, id)
+		blk := bookmarkBlockByID(d, id)
 		if blk == nil {
 			return
 		}
@@ -192,12 +190,12 @@ func (a *App) stepBookmark(dir int) {
 		return
 	}
 	marks := a.marksOf(d)
-	blocks := d.ed.Doc.Blocks
-	if len(marks) == 0 || len(blocks) == 0 {
+	if len(marks) == 0 {
 		a.notify("这篇文档还没有书签。按 %s 标记当前段落。", a.firstKey("bookmark"))
 		return
 	}
-	at := d.ed.CaretBlock()
+	blocks := slices.Collect(editor.BookmarkBlocks(d.ed.Doc.Blocks))
+	at := max(0, slices.Index(blocks, d.ed.BookmarkTarget()))
 	for step := 1; step <= len(blocks); step++ {
 		i := ((at+dir*step)%len(blocks) + len(blocks)) % len(blocks)
 		if _, ok := marks[blocks[i].ID]; ok {
@@ -313,7 +311,7 @@ func (a *App) bookmarkResults(q string) []action {
 	if d := a.bookmarkable(); d != nil {
 		marks := a.marksOf(d)
 		mine := a.state.BookmarksIn(d.space.ID, d.rel)
-		for _, blk := range d.ed.Doc.Blocks {
+		for blk := range editor.BookmarkBlocks(d.ed.Doc.Blocks) {
 			if _, ok := marks[blk.ID]; !ok {
 				continue
 			}

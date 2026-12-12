@@ -382,3 +382,39 @@ func TestExternalLinkedFileJumpsToHeading(t *testing.T) {
 		t.Fatalf("the linked file's heading shows at %.0f", pageY(t, a.doc, headingBlock(t, a.doc, "标题").ID))
 	}
 }
+
+func TestFollowLinkMissingRelativeDocumentNotifies(t *testing.T) {
+	a, tt := newTestApp(t)
+	writePage(t, a, "Guide.md", "# Guide\n\nHome\n")
+	writePage(t, a, "docs/my notes.md", "# Notes\n\nBody\n")
+	writePage(t, a, "docs/sub.md", "# Sub\n\nBody\n")
+	a.open("Guide.md")
+	settle(tt)
+
+	if err := os.Mkdir(filepath.Join(root(a), "folder.md"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"docs/missing.md", "../outside.md", "folder.md"} {
+		a.notices = nil
+		a.followLink(bad)
+		if len(a.notices) == 0 || !strings.Contains(a.notices[len(a.notices)-1], "找不到链接目标") {
+			t.Fatalf("followLink(%q) did not notify: notices=%v", bad, a.notices)
+		}
+		if a.doc.rel != "Guide.md" {
+			t.Fatalf("followLink(%q) changed active doc to %q", bad, a.doc.rel)
+		}
+	}
+
+	a.followLink("docs/my%20notes.md")
+	settle(tt)
+	if a.doc.rel != "docs/my notes.md" {
+		t.Fatalf("percent-encoded link opened %q", a.doc.rel)
+	}
+
+	a.open("Guide.md")
+	a.followLink(`docs\sub.md`)
+	settle(tt)
+	if a.doc.rel != "docs/sub.md" {
+		t.Fatalf("backslash link opened %q", a.doc.rel)
+	}
+}

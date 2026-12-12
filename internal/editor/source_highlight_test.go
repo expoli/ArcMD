@@ -1,6 +1,7 @@
 package editor
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -99,4 +100,45 @@ func TestSourceHighlightRangesBoundsAndTokens(t *testing.T) {
 	if len(subset) == 0 || len(subset) >= len(all) {
 		t.Fatalf("expected non-empty strict subset for lines 5..7, got %d of %d", len(subset), len(all))
 	}
+}
+
+func TestSourceHighlightReusesOnlyValidPrefix(t *testing.T) {
+	pg := pageOf(Page{}, ui.LightTheme())
+	var cache SourceHighlightCache
+	raw := "---\ntitle: 原文\n---\n# 标题\n```go\n/* 注释\n续 */ return 1\n```\n<!-- 开\n合 --> **重要**\n$$\n公式\n$$\n末尾"
+	check := func(first, last int) {
+		t.Helper()
+		var cold SourceHighlightCache
+		got := cache.VisibleRanges(raw, pg, first, last)
+		if want := cold.VisibleRanges(raw, pg, first, last); !slices.Equal(got, want) {
+			t.Fatalf("stale tokens for lines %d..%d in %q", first, last, raw)
+		}
+	}
+	check(0, 3)
+	if len(cache.highlighted) != 4 {
+		t.Fatalf("lexed %d lines for the first four", len(cache.highlighted))
+	}
+	for _, edit := range [][2]string{
+		{"原文", "新😀文"},
+		{"\n---\n#", "\n省略结束符\n#"},
+		{"省略结束符", "..."},
+		{"```go", "```python"},
+		{"```\n<!--", "~~~\n<!--"},
+		{"~~~\n<!--", "```\n<!--"},
+		{"合 -->", "尚未闭合"},
+		{"尚未闭合", "重新闭合 -->"},
+		{"$$\n公式", "$\n公式"},
+		{"# 标题", "\n前缀\n# 多行标题"},
+	} {
+		raw = strings.Replace(raw, edit[0], edit[1], 1)
+		check(6, 13)
+	}
+	pg = pageOf(Page{}, ui.DarkTheme())
+	check(0, 30)
+	raw = strings.Replace(raw, "前缀", "再次修改", 1)
+	check(0, 4)
+	if len(cache.highlighted) != 5 {
+		t.Fatalf("editing near the start lexed past the requested window: %d", len(cache.highlighted))
+	}
+	check(10, 30)
 }

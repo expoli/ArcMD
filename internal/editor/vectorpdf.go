@@ -714,7 +714,7 @@ func (e *Editor) exportVectorFormula(
 				glyph, _ := utf8.DecodeRuneInString(op.Text)
 				vp.DrawMappedGlyph(glyph, op.Unicode, px(op.X), py(op.Y), float64(op.Size*scale)*sy, st, pdfRGBA(col))
 			} else {
-				vp.DrawText(op.Text, px(op.X), py(op.Y), 0, float64(op.Size*scale)*sy, st, pdfRGBA(col))
+				vp.DrawText(op.Text, px(op.X), py(op.Y), float64(op.W*scale)*sx, float64(op.Size*scale)*sy, st, pdfRGBA(col))
 			}
 		case "rule":
 			drawRule(op.X, op.Y, op.W, op.H)
@@ -1094,7 +1094,7 @@ func (e *Editor) exportVectorRowText(
 	}
 
 	baseColor := t.Text
-	if r.leaf.Block.Kind == "image" {
+	if r.quoteItem != nil || r.leaf.Block.Kind == "image" {
 		baseColor = pg.Caption
 	}
 

@@ -36,6 +36,7 @@ type libraryPage int
 
 const (
 	libSpaces libraryPage = iota
+	libCards
 	libPlugins
 	libTrash
 )
@@ -46,6 +47,7 @@ var libraryPages = []struct {
 	icon  *ui.SVG
 }{
 	{libSpaces, "空间", iconSpaces},
+	{libCards, "卡片", iconLayers},
 	{libPlugins, "插件", iconPlugins},
 	{libTrash, "最近删除", iconTrash},
 }
@@ -205,6 +207,8 @@ func (a *App) loadLibrary() {
 			}
 			l.trees[s.ID], l.errs[s.ID] = readTree(s)
 		}
+	case libCards:
+		a.refreshCards()
 	case libTrash:
 		l.items, l.err = a.bin.List(time.Now())
 	case libPlugins:
@@ -264,6 +268,14 @@ func (a *App) openPlugins() { a.openLibrary(libPlugins) }
 // sideways when they do not fit).
 func (a *App) libraryWidth(window float32) float32 {
 	base := float32(libraryRail + libraryList)
+	if a.library.page == libCards {
+		room := float32(libraryPageRoom)
+		if caption := a.captionWidth(); caption > 0 {
+			room = 8 + 30 + 2 + caption
+		}
+		want := min(float32(1060), max(float32(760), window-room))
+		return max(base, min(want, window-room))
+	}
 	if a.library.page != libSpaces {
 		return base
 	}
@@ -322,6 +334,8 @@ func (a *App) libraryView(width float32) {
 				switch s.page {
 				case libSpaces:
 					a.librarySpaces()
+				case libCards:
+					a.libraryCards()
 				case libPlugins:
 					a.libraryPlugins()
 				case libTrash:
@@ -378,7 +392,7 @@ func (a *App) libraryButton(page libraryPage, title string, icon *ui.SVG) {
 	ink := libraryInk(t)
 	chosen := a.library.page == page
 	b := ui.Column().Key("page:"+title).Style(style.Width(libraryButtonW), style.Height(libraryButtonH)).Style(style.Radius(12), style.Align(style.Center), style.Cursor(style.CursorPointer)).Focusable().Role(ui.RoleTab).Label(title).AccessSelected(chosen)
-	if chosen && a.library.page != libTrash {
+	if chosen && a.library.page != libTrash && a.library.page != libCards {
 		// The keys leave the document, which would take Escape, for the
 		// page shown; the trash page's search takes them there.
 		b.AutoFocus()

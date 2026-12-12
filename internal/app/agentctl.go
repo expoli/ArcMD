@@ -109,6 +109,22 @@ func (a *App) handleControl(req ControlRequest) (any, error) {
 		return a.ctlDocOrganize(req.Params)
 	case "doc.delete":
 		return a.ctlDocDelete(req.Params)
+	case "doc.comments.list":
+		return a.ctlDocCommentsList(req.Params)
+	case "doc.comments.read":
+		return a.ctlDocCommentsRead(req.Params)
+	case "doc.comments.create":
+		return a.ctlDocCommentsCreate(req.Params)
+	case "doc.comments.reply":
+		return a.ctlDocCommentsReply(req.Params)
+	case "doc.comments.edit":
+		return a.ctlDocCommentsEdit(req.Params)
+	case "doc.comments.resolve":
+		return a.ctlDocCommentsResolve(req.Params, false)
+	case "doc.comments.reopen":
+		return a.ctlDocCommentsResolve(req.Params, true)
+	case "doc.comments.delete":
+		return a.ctlDocCommentsDelete(req.Params)
 	case "whiteboard.write":
 		return a.ctlWhiteboardWrite(req.Params)
 	case "database.schema":
@@ -173,6 +189,8 @@ func (a *App) handleControl(req ControlRequest) (any, error) {
 		return a.ctlHistoryRestore(req.Params)
 	case "export.doc":
 		return a.ctlExportDoc(req.Params)
+	case "plugin.registry":
+		return a.ctlPluginRegistry(req.Params)
 	case "plugin.list":
 		return a.ctlPluginList(req.Params)
 	case "plugin.info":

@@ -364,3 +364,45 @@ func TestResponsesFunctionCallOutputWithImage(t *testing.T) {
 		t.Fatalf("unexpected plain output: %+v", plainOut)
 	}
 }
+
+func TestResponsesNilOnDelta(t *testing.T) {
+	// 1. Streaming text + reasoning deltas with nil callback.
+	deltaStream := strings.Join([]string{
+		`data: {"type":"response.reasoning_summary_text.delta","delta":"plan "}`,
+		`data: {"type":"response.output_text.delta","delta":"hello "}`,
+		`data: {"type":"response.output_text.delta","delta":"world"}`,
+		`data: {"type":"response.completed","response":{"status":"completed"}}`,
+		"",
+	}, "\n")
+
+	c := &Responses{ChatCompletions: ChatCompletions{Model: "gpt-5"}}
+	direct, err := c.readStream(context.Background(), strings.NewReader(deltaStream), nil)
+	if err != nil {
+		t.Fatalf("readStream delta(nil): %v", err)
+	}
+	if direct.Message.Text != "hello world" || direct.Message.Reasoning != "plan " {
+		t.Fatalf("direct delta reply = %+v", direct.Message)
+	}
+
+	// 2. Completed-only fallback (no delta events) with nil callback.
+	finalOnlyStream := strings.Join([]string{
+		`data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"reasoning","summary":[{"text":"reasoned"}]},{"type":"message","content":[{"type":"output_text","text":"final answer"}]}]}}`,
+		"",
+	}, "\n")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, finalOnlyStream)
+	}))
+	defer srv.Close()
+
+	p := &Responses{ChatCompletions: ChatCompletions{BaseURL: srv.URL, Model: "gpt-5"}}
+	resp, err := p.Complete(context.Background(), Request{
+		Messages: []Message{{Role: User, Text: "hi"}},
+	}, nil)
+	if err != nil {
+		t.Fatalf("Complete(nil): %v", err)
+	}
+	if resp.Message.Text != "final answer" || resp.Message.Reasoning != "reasoned" {
+		t.Fatalf("Complete(nil) reply = %+v", resp.Message)
+	}
+}

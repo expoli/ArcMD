@@ -1237,3 +1237,54 @@ func TestLexCodeNewlineNormalizationAndOrderedRestarts(t *testing.T) {
 	}
 	_ = runMacOSTextutil(t, data)
 }
+
+func TestBlockquoteKeepsListInBorderedCell(t *testing.T) {
+	doc := document.New()
+	doc.Blocks = []*document.Block{{ID: "quote", Kind: "blockquote", Children: []*document.Block{
+		document.NewBlock("paragraph", "Intro"),
+		document.NewBlock("numbered", "First option"),
+		document.NewBlock("numbered", "Second option"),
+	}}, document.NewBlock("paragraph", "After")}
+	data, err := Export(doc, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	xml := string(validateDOCXArchive(t, data)["word/document.xml"])
+	table, after, ok := strings.Cut(xml, "</w:tbl>")
+	if !ok || !strings.Contains(table, `<w:left w:val="single"`) || strings.Count(table, "<w:numPr>") != 2 ||
+		!strings.Contains(table, "Intro") || !strings.Contains(table, "Second option") || !strings.Contains(after, "After") {
+		t.Fatalf("quoted list was not contained in one bordered cell: %s", xml)
+	}
+}
+
+func TestEastAsiaLanguage(t *testing.T) {
+	doc := document.New()
+	doc.Blocks = []*document.Block{document.NewBlock("paragraph", "繁體中文")}
+	for _, tc := range []struct{ lang, want, font, alt string }{
+		{"", `w:eastAsia="zh-CN"`, "PingFang SC", "Microsoft YaHei"},
+		{"zh-TW", `w:eastAsia="zh-TW"`, "PingFang TC", "Microsoft JhengHei"},
+		{"zh-Hant-HK", `w:eastAsia="zh-Hant-HK"`, "PingFang TC", "Microsoft JhengHei"},
+		{"zh-Hans-HK", `w:eastAsia="zh-Hans-HK"`, "PingFang SC", "Microsoft YaHei"},
+	} {
+		data, err := Export(doc, Options{EastAsiaLang: tc.lang})
+		if err != nil {
+			t.Fatal(err)
+		}
+		files := validateDOCXArchive(t, data)
+		styles, fonts := string(files["word/styles.xml"]), string(files["word/fontTable.xml"])
+		if !strings.Contains(styles, `<w:lang w:val="en-US" `+tc.want) {
+			t.Errorf("EastAsiaLang %q: styles.xml lacks %s", tc.lang, tc.want)
+		}
+		if !strings.Contains(styles, `w:eastAsia="`+tc.font+`"`) {
+			t.Errorf("EastAsiaLang %q: default font is not %s", tc.lang, tc.font)
+		}
+		if !strings.Contains(fonts, `<w:font w:name="`+tc.font+`"><w:altName w:val="`+tc.alt+`"/>`) {
+			t.Errorf("EastAsiaLang %q: fontTable lacks %s with %s in its place", tc.lang, tc.font, tc.alt)
+		}
+		for name, part := range files {
+			if strings.Contains(string(part), "PingFang") && name != "word/styles.xml" && name != "word/fontTable.xml" {
+				t.Errorf("%s names a Chinese font; it should inherit the default", name)
+			}
+		}
+	}
+}

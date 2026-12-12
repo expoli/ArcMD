@@ -7,11 +7,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"image/color"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -798,6 +800,152 @@ func TestAgentCtlPluginsLifecycle(t *testing.T) {
 	}
 	if catRes.(map[string]any)["id"] != man.ID || liveApp.findInstalledPlugin(man.ID) == nil {
 		t.Fatalf("expected live App to reload installed catalog plugin, got %+v", catRes)
+	}
+
+	// 7. Check and apply plugin updates via plugin.update while preserving disabled state.
+	if _, err := liveApp.handleControl(ControlRequest{Action: "plugin.disable", Params: func() []byte { b, _ := json.Marshal(map[string]any{"id": man.ID}); return b }()}); err != nil {
+		t.Fatal(err)
+	}
+	manV2 := man
+	manV2.Version = "1.2.4"
+	manV2.Permissions = append(slices.Clone(man.Permissions), plugin.PermSecrets)
+	manV2Bytes, _ := json.Marshal(manV2)
+	var v2Buf bytes.Buffer
+	zw2 := zip.NewWriter(&v2Buf)
+	w2a, _ := zw2.Create("arcmd-plugin.json")
+	_, _ = w2a.Write(manV2Bytes)
+	w2b, _ := zw2.Create("plugin.wasm")
+	_, _ = w2b.Write([]byte{0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00})
+	_ = zw2.Close()
+	zipV2Bytes := v2Buf.Bytes()
+	sumV2 := sha256.Sum256(zipV2Bytes)
+	shaV2Hex := hex.EncodeToString(sumV2[:])
+
+	var srv2 *httptest.Server
+	srv2 = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/index.json":
+			idx := plugin.Index{
+				Version: 1,
+				Plugins: []plugin.Listing{{
+					ID:          manV2.ID,
+					Name:        manV2.Name,
+					Version:     manV2.Version,
+					Description: manV2.Description,
+					Permissions: manV2.Permissions,
+					Download:    srv2.URL + "/pkg-v2.zip",
+					SHA256:      shaV2Hex,
+				}},
+			}
+			_ = json.NewEncoder(w).Encode(idx)
+		case "/pkg-v2.zip":
+			_, _ = w.Write(zipV2Bytes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv2.Close()
+	liveApp.pluginsUI.httpClient = srv2.Client()
+	liveApp.pluginsUI.registryURL = srv2.URL + "/index.json"
+
+	chkRaw, _ := json.Marshal(map[string]any{"check": true})
+	chkRes, err := liveApp.dispatchControl(context.Background(), ControlRequest{Action: "plugin.update", Params: chkRaw})
+	if err != nil {
+		t.Fatalf("plugin.update check failed: %v", err)
+	}
+	chkMap := chkRes.(map[string]any)
+	if chkMap["updatesAvailable"] != 1 || chkMap["updatedCount"] != 0 {
+		t.Fatalf("unexpected plugin.update check summary: %+v", chkMap)
+	}
+
+	pending, err := liveApp.dispatchControl(context.Background(), ControlRequest{Action: "plugin.update"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pendingMap := pending.(map[string]any)
+	items := pendingMap["plugins"].([]pluginUpdateItem)
+	if pendingMap["confirmationCount"] != 1 || pendingMap["updatedCount"] != 0 || len(items) != 1 || items[0].Status != "requires_confirmation" || !slices.Equal(items[0].AddedPermissions, []plugin.Permission{plugin.PermSecrets}) {
+		t.Fatalf("missing permission decision: %+v", pending)
+	}
+	if got := liveApp.findInstalledPlugin(man.ID); got.Manifest.Version != man.Version || got.Enabled {
+		t.Fatalf("pending update changed installation: %+v", got)
+	}
+	grantAll, _ := json.Marshal(map[string]any{"allowPermissions": []string{"secrets"}})
+	if _, err := liveApp.dispatchControl(context.Background(), ControlRequest{Action: "plugin.update", Params: grantAll}); err == nil {
+		t.Fatal("unexpected permission grant across plugins")
+	}
+	updRaw, _ := json.Marshal(map[string]any{"id": man.ID, "allowPermissions": []string{"secrets"}})
+	updRes, err := liveApp.dispatchControl(context.Background(), ControlRequest{Action: "plugin.update", Params: updRaw})
+	if err != nil {
+		t.Fatalf("plugin.update failed: %v", err)
+	}
+	updMap := updRes.(map[string]any)
+	if updMap["updatedCount"] != 1 {
+		t.Fatalf("expected updatedCount=1, got %+v", updMap)
+	}
+	updatedPlug := liveApp.findInstalledPlugin(man.ID)
+	if updatedPlug == nil || updatedPlug.Manifest.Version != "1.2.4" || updatedPlug.Enabled {
+		t.Fatalf("expected live App plugin at 1.2.4 preserving disabled state, got %+v", updatedPlug)
+	}
+}
+
+func TestLivePluginUpdateCheckAllowsOtherRequestsAndCancelsFetch(t *testing.T) {
+	cfg := testControlConfig(t)
+	a, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	man, archive, sum := buildMockPluginZip(t, testCloudSyncManifestJSON)
+	if _, err := a.plugins.InstallArchive(archive, plugin.Listing{ID: man.ID, Version: man.Version, SHA256: sum}); err != nil {
+		t.Fatal(err)
+	}
+	started, stopped, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	registry := httptest.NewTLSServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		close(started)
+		select {
+		case <-r.Context().Done():
+			close(stopped)
+		case <-release:
+		}
+	}))
+	defer registry.Close()
+	defer close(release)
+	a.pluginsUI.httpClient, a.pluginsUI.registryURL = registry.Client(), registry.URL
+	var uiMu sync.Mutex
+	a.controlExec = func(fn func() (any, error)) (any, error) {
+		uiMu.Lock()
+		defer uiMu.Unlock()
+		return fn()
+	}
+	if err := a.startAgentIPC(); err != nil {
+		t.Fatal(err)
+	}
+	defer a.stopAgentIPC()
+	deadline, end := context.WithTimeout(t.Context(), 5*time.Second)
+	defer end()
+	request, cancel := context.WithCancel(deadline)
+	defer cancel()
+	finished := make(chan error, 1)
+	go func() {
+		_, _, err := ExecuteControl(request, cfg, ControlRequest{Action: "plugin.update", Params: json.RawMessage(`{"check":true}`)})
+		finished <- err
+	}()
+	select {
+	case <-started:
+	case <-deadline.Done():
+		t.Fatal("catalog request did not start")
+	}
+	if _, live, err := ExecuteControl(deadline, cfg, ControlRequest{Action: "plugin.list"}); err != nil || !live {
+		t.Fatalf("catalog request blocked live plugin list: live=%v, err=%v", live, err)
+	}
+	cancel()
+	if err := <-finished; !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled catalog check returned %v", err)
+	}
+	select {
+	case <-stopped:
+	case <-deadline.Done():
+		t.Fatal("catalog fetch outlived its caller")
 	}
 }
 

@@ -177,8 +177,8 @@ func (a *App) unsavedPromptView() {
 	})
 }
 
-func (a *App) retryCloseMain(w mainWindow, goos string) {
-	if a.quitting && a.win != nil {
+func (a *App) retryCloseMain(w mainWindow, goos string, quitting bool) {
+	if quitting && a.win != nil {
 		mygo.App.Quit()
 		return
 	}
@@ -186,5 +186,6 @@ func (a *App) retryCloseMain(w mainWindow, goos string) {
 		a.win.Close()
 		return
 	}
+	a.quitting = quitting
 	a.closeMain(w, goos)
 }

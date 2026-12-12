@@ -43,7 +43,7 @@ func TestNarrowWindowWideningHysteresisKeepsBodyWide(t *testing.T) {
 		t.Fatalf("widening window from 840 to 1020 did not widen document surface: %v -> %v", surface840.W, surface1020.W)
 	}
 
-	// Widening past narrowUnfoldWidth (1140+) brings the sidebar back while
+	// Widening past the default sidebar's unfold width (1140+) brings the sidebar back while
 	// keeping the document card wider than it was at 840.
 	tt.Resize(1200, 720)
 	tt.Frame()
@@ -148,10 +148,11 @@ func TestAutosaveToggleAndUnsavedPrompt(t *testing.T) {
 		t.Fatalf("Cmd+S did not write Ideas.md to disk: %q", ideasDisk)
 	}
 
-	// 4. Quitting / closing on non-darwin with unsaved edits prompts and Save writes before closing.
+	// 4. Quitting on non-darwin with unsaved edits prompts and Save writes before closing.
 	caretAtEnd(a, tt)
 	tt.Type(" Save on quit.")
 	tt.Frame()
+	a.quitting = true
 	if a.closeMain(nil, "linux") {
 		t.Fatal("closeMain allowed exit with unsaved edits while NoAutosave was enabled")
 	}

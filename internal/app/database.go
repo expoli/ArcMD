@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Ciao1019/ArcMD/internal/comments"
 	"github.com/Ciao1019/ArcMD/internal/database"
 	"github.com/Ciao1019/ArcMD/internal/dbview"
 	model "github.com/Ciao1019/ArcMD/internal/document"
@@ -36,6 +37,10 @@ type dbPeekState struct {
 	doc            *document
 	inlineBody     string
 	inlineTargetID string
+	inlineEd       *editor.Editor
+	inlineEdVer    uint64
+	editingTitle   bool
+	titleDraft     string
 	propsExpanded  bool
 	panelWidth     float32
 	lastDocVer     uint64
@@ -471,6 +476,11 @@ func (a *App) followDatabaseRecordMove(sp *space.Space, from, to string) {
 								movedDir, mvErr = vault.Move(sp.Root, oldDir, parentDir(newDir))
 							}
 							if mvErr == nil && movedDir != "" {
+								if !sp.IsExternal() {
+									if cErr := comments.MoveDir(sp.Root, oldDir, sp.Root, movedDir); cErr != nil {
+										a.notify("迁移目录评论失败：%v", cErr)
+									}
+								}
 								a.state.Renamed(sp.ID, oldDir, movedDir)
 								a.followOpenDocMove(sp, oldDir, movedDir)
 								a.followCopied(sp.ID, oldDir, sp.ID, movedDir)
@@ -614,12 +624,19 @@ func (a *App) trashDatabaseBackingPath(sp *space.Space, rel string) bool {
 		a.renaming = ""
 		a.openAfterRename = ""
 	}
-	kept, ok := a.keepDeleted(sp.ID, sp.Name, sp.Root, rel)
+	kept, ok, commentArchID, kErr := a.keepDeletedChecked(sp.ID, sp.Name, sp.Root, rel)
+	if kErr != nil {
+		a.notify("将 %s 移到废纸篓失败。%v", path.Base(rel), kErr)
+		return false
+	}
 	a.releasePDFHandles(sp, rel)
 	if err := a.trashDocOrItem(sp, rel, p); err != nil {
 		a.reopenResidentPDFs(sp, rel)
 		if ok {
 			a.bin.Forget(kept)
+		}
+		if !sp.IsExternal() && commentArchID != "" {
+			comments.DiscardTrashBackup(sp.Root, commentArchID)
 		}
 		a.notify("将 %s 移到废纸篓失败。%v", path.Base(rel), err)
 		return false
@@ -913,8 +930,12 @@ func (a *App) openRecordPeek(dbDoc *document, store *database.Store, sp *space.S
 		a.detachPeekDoc()
 	}
 
+	if !a.dbPeek.open {
+		a.dbPeek.propsExpanded = true
+	}
 	if !a.dbPeek.open || a.dbPeek.recordID != rec.ID {
-		a.dbPeek.propsExpanded = false
+		a.dbPeek.editingTitle = false
+		a.dbPeek.titleDraft = ""
 	}
 	a.dbPeek.open = true
 	a.dbPeek.mode = mode
@@ -923,11 +944,17 @@ func (a *App) openRecordPeek(dbDoc *document, store *database.Store, sp *space.S
 
 	if rec.Path == "" {
 		a.dbPeek.doc = nil
+		if a.dbPeek.inlineEd == nil || a.dbPeek.inlineTargetID != rec.ID {
+			a.dbPeek.inlineEd = editor.New(rec.Body)
+			a.dbPeek.inlineEdVer = a.dbPeek.inlineEd.Version()
+		}
 		a.dbPeek.inlineBody = rec.Body
 		a.dbPeek.inlineTargetID = rec.ID
 		a.dbPeek.lastDocVer = 0
 		return
 	}
+	a.dbPeek.inlineEd = nil
+	a.dbPeek.inlineEdVer = 0
 
 	if a.dbPeek.doc == nil || a.dbPeek.doc.space != sp || a.dbPeek.doc.rel != rec.Path {
 		if existing := a.residentDocument(sp.ID, rec.Path); existing != nil && existing.loadErr == nil {
@@ -982,6 +1009,10 @@ func (a *App) closeRecordPeek() {
 	a.dbPeek.recordID = ""
 	a.dbPeek.inlineBody = ""
 	a.dbPeek.inlineTargetID = ""
+	a.dbPeek.inlineEd = nil
+	a.dbPeek.inlineEdVer = 0
+	a.dbPeek.editingTitle = false
+	a.dbPeek.titleDraft = ""
 	a.dbPeek.propsExpanded = false
 	a.dbPeek.resizing = false
 }
@@ -994,8 +1025,29 @@ func (a *App) applyPendingDatabasePeekMode() {
 	a.dbPeek.pendingMode = ""
 }
 
+func (a *App) syncInlinePeekBody() {
+	if !a.dbPeek.open || a.dbPeek.doc != nil || a.dbPeek.inlineEd == nil || a.dbPeek.dbDoc == nil || !a.dbPeek.dbDoc.isDatabase() {
+		return
+	}
+	ver := a.dbPeek.inlineEd.Version()
+	if ver == a.dbPeek.inlineEdVer {
+		return
+	}
+	a.dbPeek.inlineEdVer = ver
+	md := editor.ExportMarkdownWithLineEnding(a.dbPeek.inlineEd.Committed(), "\n")
+	a.dbPeek.inlineBody = md
+	if r := a.dbPeek.dbDoc.dbView.Store.Record(a.dbPeek.recordID); r != nil {
+		r.Body = md
+		a.dbPeek.dbDoc.dbDirtySnapshot = true
+	}
+}
+
 func (a *App) syncPeekBodyEdits() {
-	if !a.dbPeek.open || a.dbPeek.doc == nil {
+	if !a.dbPeek.open {
+		return
+	}
+	if a.dbPeek.doc == nil {
+		a.syncInlinePeekBody()
 		return
 	}
 	pd := a.dbPeek.doc
@@ -1057,8 +1109,8 @@ func (a *App) databaseWorkspace(d *document, cardWidth float32) {
 				a.dbPeek.panelWidth = curW
 				size.Set(curW)
 			})
-			dt := documentTheme(a.paperDark)
-			drawer := ui.Themed(dt).Key("db-side-peek").Style(style.Width(size.Get), style.NoShrink(true), style.MinHeight(0), style.BorderColor(dt.Border), style.Shadow(style.BoxShadow{X: -6, Y: 0, Blur: 20, Spread: -4, Color: black.Alpha(0.08)}), style.Overflow(style.Clip), style.BorderWidth(0, 0, 0, 1))
+			dt := a.documentTheme(a.paperDark)
+			drawer := ui.Themed(dt).Key("db-side-peek").Style(style.Width(size.Get), style.NoShrink(true), style.MinHeight(0), style.Background(dt.Background), style.BorderColor(dt.Border), style.Shadow(style.BoxShadow{X: -6, Y: 0, Blur: 20, Spread: -4, Color: black.Alpha(0.08)}), style.Overflow(style.Clip), style.BorderWidth(0, 0, 0, 1))
 			if !a.reduceMotion {
 				drawer.Style(style.Of(ui.Animate(&ui.Transition{Animation: peekSpring, Width: !a.dbPeek.resizing, ExitDuration: 150 * time.Millisecond, ExitEase: ui.EaseIn, Opacity: true, Pose: true}), style.Enter(style.X(24), style.Opacity(0.88)), style.Exit(style.X(24), style.Collapse(true), style.Opacity(0))))
 			}
@@ -1097,7 +1149,7 @@ func (a *App) databasePeekModal() {
 	}
 	a.syncPeekBodyEdits()
 
-	dt := documentTheme(a.paperDark)
+	dt := a.documentTheme(a.paperDark)
 	modalSpring := ui.Animation{Spring: ui.SpringOptions{Duration: 220 * time.Millisecond, Bounce: 0.04}}
 	a.dialog("db-center-peek", &a.dbPeek.open, a.closeRecordPeek, func(backdrop, panel ui.Element) {
 		styleModalBackdrop(backdrop, c.Theme(), a.look)
@@ -1166,7 +1218,73 @@ func (a *App) databasePeekContent(dbDoc *document, width float32) {
 		})
 	})
 
-	// Collapsible property table above document body (collapsed by default).
+	// Editable, multi-line wrapping title below the compact header bar.
+	db := store.SchemaSnapshot()
+	var tp *database.Property
+	if db != nil {
+		tp = db.TitleProperty()
+	}
+	displayTitle := strings.TrimSpace(rec.Title)
+	if displayTitle == "" {
+		displayTitle = vault.Title(rec.Path)
+	}
+	if displayTitle == "" {
+		displayTitle = i18n.T("无标题")
+	}
+	ui.Box().Key("peek-title:" + rec.ID).Style(style.Padding(12, 16, 4, 16)).Children(func() {
+		ui.DynamicOn(func() bool {
+			a.watchModel()
+			return a.dbPeek.editingTitle && tp != nil && !opts.ReadOnly
+		}, func(editing bool) {
+			if editing {
+				commitTitle := func() {
+					if !a.dbPeek.editingTitle {
+						return
+					}
+					next := strings.TrimSpace(a.dbPeek.titleDraft)
+					a.dbPeek.editingTitle = false
+					a.dbPeek.titleDraft = ""
+					if next != rec.Title {
+						affected, err := store.SetCell(rec.ID, tp.ID, database.TextValue(next))
+						if err != nil {
+							a.notify("%v", err)
+							return
+						}
+						if opts.OnChanged != nil {
+							opts.OnChanged(affected)
+						}
+					}
+					a.modelChanged()
+				}
+				cancelTitle := func() {
+					a.dbPeek.editingTitle = false
+					a.dbPeek.titleDraft = ""
+					a.modelChanged()
+				}
+				in := uimenu.InlineInput(&a.dbPeek.titleDraft, commitTitle, cancelTitle, nil)
+				in.Style(style.Width(style.Percent(100)), style.MinHeight(32), style.Padding(4, 8), style.Radius(6),
+					style.FontSize(18), style.FontWeight(700),
+					style.Background(style.Palette.Surface), style.BorderWidth(1), style.BorderColor(style.Palette.Accent), style.TextColor(style.Palette.Text)).
+					AutoFocus().Label(tp.Name)
+				return
+			}
+			titleRow := ui.Box().Key("peek-title-btn:"+rec.ID).Style(style.Padding(2, 4), style.Radius(6))
+			if tp != nil && !opts.ReadOnly {
+				titleRow.Style(style.Cursor(style.CursorText), style.Hover(style.Background(style.Palette.Text.Alpha(0.04)))).
+					Role(ui.RoleButton).Label(i18n.T("重命名"))
+				titleRow.OnClick(func() {
+					a.dbPeek.titleDraft = rec.Title
+					a.dbPeek.editingTitle = true
+					a.modelChanged()
+				})
+			}
+			titleRow.Children(func() {
+				ui.Text(displayTitle).Style(style.FontSize(18), style.FontWeight(700), style.LineHeight(1.35), style.TextColor(style.Palette.Text), style.Wrap(true))
+			})
+		})
+	})
+
+	// Collapsible property table above document body (expanded by default).
 	peekCollapsed := !a.dbPeek.propsExpanded
 	peekOpts := opts
 	peekOpts.OnPropsToggle = func(collapsed bool) {
@@ -1175,7 +1293,7 @@ func (a *App) databasePeekContent(dbDoc *document, width float32) {
 	}
 	dbview.PagePropertiesView(store, rec.ID, dbDoc.dbView, &peekCollapsed, peekOpts)
 
-	// Record body editor or inline note editor.
+	// Record body editor or inline note markdown editor.
 	if pd := a.dbPeek.doc; pd != nil {
 		if pd.loadErr != nil {
 			ui.Box().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center), style.Padding(24)).Children(func() {
@@ -1197,23 +1315,24 @@ func (a *App) databasePeekContent(dbDoc *document, width float32) {
 		return
 	}
 
-	// Inline database record body editor.
-	ui.Column().Key("peek-inline-body").Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0), style.Padding(16)).Children(func() {
-		draft := ui.NewSignal(a.dbPeek.inlineBody)
-		ta := uimenu.BoundTextArea(draft).Placeholder(i18n.T("行内笔记内容…"))
-		ta.Style(style.Grow(1), style.MinHeight(120), style.Padding(10), style.Radius(8), style.Background(style.Palette.Text.Alpha(0.03)), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.TextColor(style.Palette.Text))
-
-		ta.ReadOnly(opts.ReadOnly)
-		ta.OnChange(func() {
-			if opts.ReadOnly {
-				return
-			}
-			a.dbPeek.inlineBody = draft.Peek()
-			if r := store.Record(rec.ID); r != nil {
-				r.Body = a.dbPeek.inlineBody
-				dbDoc.dbDirtySnapshot = true
-			}
-		})
+	// Inline database record body Markdown editor.
+	if a.dbPeek.inlineEd == nil || a.dbPeek.inlineTargetID != rec.ID {
+		a.dbPeek.inlineEd = editor.New(a.dbPeek.inlineBody)
+		a.dbPeek.inlineEdVer = a.dbPeek.inlineEd.Version()
+		a.dbPeek.inlineTargetID = rec.ID
+	}
+	a.dbPeek.inlineEd.SetReadOnly(opts.ReadOnly)
+	edOpts := a.editorOptionsFor(max(float32(220), width-24), false, dbDoc)
+	edOpts.OnDocumentChange = func() { a.syncInlinePeekBody() }
+	edOpts.Outline = false
+	edOpts.SetOutline = nil
+	edOpts.Minimap = false
+	edOpts.FullWidth = true
+	edOpts.HideFrontmatter = true
+	edOpts.ShowWordBadge = false
+	edOpts.Column = max(float32(220), width-36)
+	ui.Column().Key("peek-inline-body").Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0), style.Overflow(style.Clip)).Children(func() {
+		editor.View(a.dbPeek.inlineEd, edOpts)
 	})
 }
 
@@ -1330,7 +1449,7 @@ func (a *App) pagePropertiesHeader(d *document) {
 	key := d.space.ID + "\x00" + d.rel
 	collapsed := !a.pagePropsExpanded[key]
 	opts := a.databaseOptionsForStore(d.space, store, dbDoc, d)
-	ui.Themed(documentTheme(a.paperDark)).Key("page-props:" + key).Style(style.Background(style.Transparent)).Children(func() {
+	ui.Themed(a.documentTheme(a.paperDark)).Key("page-props:" + key).Style(style.Background(style.Transparent)).Children(func() {
 		dbview.PagePropertiesView(store, recID, st, &collapsed, opts)
 	})
 	a.pagePropsExpanded[key] = !collapsed
@@ -1594,7 +1713,11 @@ func (a *App) databaseViewTree(sp *space.Space, n *vault.Node, depth int, live b
 		activeViewID = a.doc.dbView.ActiveViewID()
 	}
 
-	ui.Column().Key("db-views:" + sp.ID + "/" + n.Path).Style(style.Gap(1)).Children(func() {
+	col := ui.Column().Key("db-views:" + sp.ID + "/" + n.Path).Style(style.Gap(1))
+	if a.sidebarRowMatchEnabled(live, false) {
+		col.Style(ui.Animate(&ui.Transition{Match: sidebarRowMatch{sp.ID, "db-views", n.Path}, Animation: listAnim, Position: true}))
+	}
+	col.Children(func() {
 		for _, v := range views {
 			vw := v
 			chosen := isDocActive && activeViewID == vw.ID

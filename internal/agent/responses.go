@@ -218,6 +218,9 @@ func (c *Responses) completed(r responseObject) (Response, error) {
 }
 
 func (c *Responses) readStream(ctx context.Context, r io.Reader, onDelta func(Delta)) (Response, error) {
+	if onDelta == nil {
+		onDelta = func(Delta) {}
+	}
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64<<10), 8<<20)
 	var text, reasoning strings.Builder

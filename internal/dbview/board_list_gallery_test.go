@@ -606,6 +606,28 @@ func TestBoardCardCopyTitleContextMenuAndShortcut(t *testing.T) {
 			}
 			state.CancelEdit()
 			tt.Frame()
+
+			// 3b. Context menu 重命名 starts inline title editing and commits on Enter.
+			cardR, ok := tt.Find(recA.Title)
+			if !ok {
+				t.Fatalf("missing card %q", recA.Title)
+			}
+			tt.RightClickAt(ui.Point{X: cardR.X + cardR.W/2, Y: cardR.Y + cardR.H/2})
+			tt.Frame()
+			if err := tt.Click("重命名"); err != nil {
+				t.Fatalf("click 重命名 failed: %v", err)
+			}
+			tt.Frame()
+			tt.Key(ui.Cmd, ui.KeyA)
+			tt.Type("看板改名")
+			tt.Key(0, ui.KeyEnter)
+			tt.Frame()
+			if got := st.Record(recA.ID).Title; got != "看板改名" {
+				t.Fatalf("expected board card renamed to 看板改名, got %q", got)
+			}
+			// Restore original title for subsequent assertions.
+			_, _ = st.SetCell(recA.ID, tp.ID, database.TextValue("卡片 A"))
+			tt.Frame()
 		}
 
 		// 4. Empty title does not overwrite clipboard or emit notify.

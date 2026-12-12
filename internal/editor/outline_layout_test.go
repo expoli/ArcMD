@@ -162,9 +162,9 @@ func TestOutlineRightPlacementAndFindBox(t *testing.T) {
 	// Find box shifts left of the open right outline instead of covering it.
 	e.OpenFind(false)
 	tt.Frame()
-	findToggle, ok := tt.Find("切换替换 (⇧⌘H)")
-	if !ok || findToggle.X+404 > 1200-outlineWidth {
-		t.Fatalf("find box overlapped right outline: toggle=%+v", findToggle)
+	findClose, ok := tt.Find("关闭查找 (Esc)")
+	if !ok || findClose.X+findClose.W+8 > 1200-outlineWidth {
+		t.Fatalf("find box overlapped right outline: close=%+v", findClose)
 	}
 
 	// Collapsing on the right keeps open and close buttons at identical coordinates.
@@ -179,10 +179,10 @@ func TestOutlineRightPlacementAndFindBox(t *testing.T) {
 		t.Fatalf("right open and collapse buttons apart: open=%+v close=%+v", openAt, closeAt)
 	}
 	// With find box open while right outline is collapsed, find box still leaves room for ≡.
-	// find-toggle sits 8 DIP inside find-box's left edge, and find-box is 404 DIP wide.
-	findToggle, ok = tt.Find("切换替换 (⇧⌘H)")
-	if !ok || (findToggle.X-8)+404 > openAt.X {
-		t.Fatalf("find box covered collapsed right outline button: toggle=%+v open=%+v", findToggle, openAt)
+	// The close button sits one padding inset inside the find box's right edge.
+	findClose, ok = tt.Find("关闭查找 (Esc)")
+	if !ok || findClose.X+findClose.W+8 > openAt.X {
+		t.Fatalf("find box covered collapsed right outline button: close=%+v open=%+v", findClose, openAt)
 	}
 
 	// Narrow floating mode on the right side.

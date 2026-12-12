@@ -176,6 +176,8 @@ func collectPlainTextBlocks(blocks []*document.Block, out *[]plainTextItem) {
 			if t != "" {
 				*out = append(*out, plainTextItem{text: t})
 			}
+		case "blockquote":
+			collectPlainTextBlocks(b.Children, out)
 		case "columns":
 			for _, col := range b.Children {
 				collectPlainTextBlocks(col.Children, out)

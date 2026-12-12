@@ -129,8 +129,8 @@ type Response struct {
 }
 
 // Provider is a model service. Complete streams the reply's text through
-// onDelta as it comes and returns the whole reply; it stops when ctx is
-// done.
+// onDelta (when non-nil) as it comes and returns the whole reply; it stops
+// when ctx is done.
 type Provider interface {
 	Complete(ctx context.Context, req Request, onDelta func(Delta)) (Response, error)
 }

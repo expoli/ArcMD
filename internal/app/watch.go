@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"github.com/Ciao1019/ArcMD/internal/cards"
+	"github.com/Ciao1019/ArcMD/internal/comments"
 	"github.com/Ciao1019/ArcMD/internal/i18n"
 	"github.com/Ciao1019/ArcMD/internal/space"
 	"github.com/Ciao1019/ArcMD/internal/vault"
@@ -57,7 +59,21 @@ func (a *App) watchFolder(root string, changed func([]mygo.FileEvent)) func() {
 			// The same folders vault.List leaves out, so that a busy .git
 			// does not wake the window.
 			Ignore: func(p string, isDir bool) bool {
-				name := path.Base(p)
+				slash := filepath.ToSlash(p)
+				name := path.Base(slash)
+				if name == ".arcmd" || strings.HasSuffix(slash, "/.arcmd") {
+					return false
+				}
+				if strings.Contains(slash, "/.arcmd/history") || strings.HasPrefix(slash, ".arcmd/history") ||
+					strings.Contains(slash, "/.arcmd/templates") || strings.HasPrefix(slash, ".arcmd/templates") {
+					return true
+				}
+				if strings.Contains(slash, "/.arcmd/comments") || strings.HasPrefix(slash, ".arcmd/comments") {
+					if isDir {
+						return name == "trash"
+					}
+					return filepath.Ext(name) != ".json"
+				}
 				return strings.HasPrefix(name, ".") || isDir && name == "node_modules"
 			},
 		})
@@ -206,7 +222,26 @@ func (a *App) filesChanged(id string, events []mygo.FileEvent) {
 	structural := false
 	var treeNodes []*vault.Node
 	treeLoaded := false
+	cardsTouched := false
+	var touchedCommentSidecars map[string]bool
 	for _, e := range events {
+		if e.Path == "." || within(e.Path, cards.DirName) || within(e.OldPath, cards.DirName) {
+			cardsTouched = true
+		}
+		ep := filepath.ToSlash(e.Path)
+		op := filepath.ToSlash(e.OldPath)
+		if (strings.HasPrefix(ep, ".arcmd/comments/") && filepath.Ext(ep) == ".json" && !strings.HasPrefix(ep, ".arcmd/comments/trash/")) ||
+			(strings.HasPrefix(op, ".arcmd/comments/") && filepath.Ext(op) == ".json" && !strings.HasPrefix(op, ".arcmd/comments/trash/")) {
+			if touchedCommentSidecars == nil {
+				touchedCommentSidecars = make(map[string]bool)
+			}
+			if ep != "" {
+				touchedCommentSidecars[filepath.Base(ep)] = true
+			}
+			if op != "" {
+				touchedCommentSidecars[filepath.Base(op)] = true
+			}
+		}
 		if e.Path == "." || vault.IsDocument(e.Path) || vault.IsDocument(e.OldPath) || e.Op != mygo.FileWrite {
 			a.home.indexDirty = true
 		}
@@ -240,6 +275,11 @@ func (a *App) filesChanged(id string, events []mygo.FileEvent) {
 			}
 		}
 	}
+	if cardsTouched && a.cardIndex != nil {
+		a.releaseNoteResource(a.cardImgDocs[id])
+		delete(a.cardImgDocs, id)
+		a.refreshCards()
+	}
 	if structural {
 		delete(a.pageTrees, id)
 		if a.state.ActiveSpace() == sp {
@@ -257,6 +297,16 @@ func (a *App) filesChanged(id string, events []mygo.FileEvent) {
 	if len(events) > 0 {
 		a.invalidatePageDBCache(id)
 		a.refreshOpenDatabases(id)
+	}
+	if len(touchedCommentSidecars) > 0 {
+		for _, d := range docs {
+			if d.space == sp && d.supportsComments() {
+				base := filepath.Base(comments.SidecarPath(sp.Root, d.rel))
+				if touchedCommentSidecars[base] {
+					a.reloadDocCommentsFromDisk(d)
+				}
+			}
+		}
 	}
 
 }

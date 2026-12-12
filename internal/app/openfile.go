@@ -37,9 +37,28 @@ func (a *App) openSystemFile(file string, shown ...func(*document)) bool {
 		a.notify("不支持打开此文件类型：%s", filepath.Base(full))
 		return false
 	}
-	if !a.flush() {
+	if !a.confirmNavigation(func() { a.openSystemFile(file, shown...) }) {
 		return false
 	}
+	target, rel := a.folderSpaceForFile(full)
+	if target == nil {
+		target, err = a.externalSpace()
+		if err != nil {
+			a.notify("无法打开文件。%v", err)
+			return false
+		}
+		rel = target.AddExternal(full)
+		delete(a.pageTrees, target.ID)
+		if a.state.ActiveSpace() == target {
+			a.refreshTree()
+		}
+		a.saveState()
+	}
+	return a.showSystemDocument(target, rel, shown...)
+}
+
+// folderSpaceForFile locates a canonical file in the deepest folder space.
+func (a *App) folderSpaceForFile(full string) (*space.Space, string) {
 	var target *space.Space
 	var rel string
 	depth := -1
@@ -59,19 +78,11 @@ func (a *App) openSystemFile(file string, shown ...func(*document)) bool {
 			target, rel, depth = sp, filepath.ToSlash(r), len(root)
 		}
 	}
-	if target == nil {
-		target, err = a.externalSpace()
-		if err != nil {
-			a.notify("无法打开文件。%v", err)
-			return false
-		}
-		rel = target.AddExternal(full)
-		delete(a.pageTrees, target.ID)
-		if a.state.ActiveSpace() == target {
-			a.refreshTree()
-		}
-		a.saveState()
-	}
+	return target, rel
+}
+
+// showSystemDocument leaves the library once the user's file is open.
+func (a *App) showSystemDocument(target *space.Space, rel string, shown ...func(*document)) bool {
 	if !a.openAnywhere(target.ID, rel, shown...) {
 		return false
 	}

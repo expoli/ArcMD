@@ -27,9 +27,10 @@ import (
 // and footnotes, version 7 hand-drawn text annotations, version 8 toggle
 // blocks and the word goal, version 9 keyboard key marks, version 10 ordered
 // list start numbers, version 11 inline images, image heights, and text block
-// backgrounds, and version 12 per-document heading numbering. Older documents
+// backgrounds, version 12 per-document heading numbering, and version 13
+// blockquotes with structured children. Older documents
 // are read and migrated in memory, and written back only when edited.
-const CurrentVersion = 12
+const CurrentVersion = 13
 
 // HeadingNumberingKey stores the page's numbering preference in Markdown frontmatter.
 const HeadingNumberingKey = "arcmd-heading-numbering"
@@ -319,7 +320,47 @@ func Decode(text string) (*Document, error) {
 	if err := d.Validate(); err != nil {
 		return nil, err
 	}
+	d.RestoreLegacyChapterHeadings()
 	return &d, nil
+}
+
+// LegacyChapterHeading reads the standalone comment that older versions
+// wrote in place of a heading. Only top-level raw blocks used this format.
+func LegacyChapterHeading(raw string) (string, int, bool) {
+	payload, ok := strings.CutPrefix(strings.TrimSpace(raw), "<!-- arcmd:chapter")
+	if !ok {
+		return "", 0, false
+	}
+	payload, ok = strings.CutSuffix(payload, "-->")
+	if !ok || strings.ContainsAny(payload, "\r\n") || strings.Contains(payload, "-->") {
+		return "", 0, false
+	}
+	var marker struct {
+		ID, Title string
+		Level     int
+	}
+	if json.Unmarshal([]byte(payload), &marker) != nil || marker.ID == "" {
+		return "", 0, false
+	}
+	return marker.Title, min(6, max(1, marker.Level)), true
+}
+
+// RestoreLegacyChapterHeadings recovers ordinary headings in memory. When the
+// generator kept a leading page title it numbered the remaining H2s from one.
+func (d *Document) RestoreLegacyChapterHeadings() {
+	offset := 0
+	if d.HasPageTitle() {
+		offset = 1
+	}
+	for _, b := range d.Blocks {
+		if b.Kind != "raw" {
+			continue
+		}
+		if title, level, ok := LegacyChapterHeading(b.Text()); ok {
+			b.Kind, b.Level = "heading", min(6, level+offset)
+			b.Runs = []Run{{Text: title}}
+		}
+	}
 }
 
 // linkFiles turns the file blocks older documents may hold into
@@ -443,16 +484,7 @@ func (d *Document) migrate() error {
 	if d.Version < 7 && v7(d.Blocks) {
 		return errors.New("document: annotations require version 7")
 	}
-	var v8 func([]*Block) bool
-	v8 = func(blocks []*Block) bool {
-		for _, b := range blocks {
-			if b != nil && (b.Kind == "toggle" || v8(b.Children)) {
-				return true
-			}
-		}
-		return false
-	}
-	if d.Version < 8 && (v8(d.Blocks) || d.Goal != 0) {
+	if d.Version < 8 && (hasBlockKind(d.Blocks, "toggle") || d.Goal != 0) {
 		return errors.New("document: toggle blocks and word goals require version 8")
 	}
 	var v9 func([]*Block) bool
@@ -518,8 +550,20 @@ func (d *Document) migrate() error {
 	if d.Version < 11 && d.HeadingNumbering {
 		return errors.New("document: unsupported heading numbering in this document version")
 	}
+	if d.Version < 13 && hasBlockKind(d.Blocks, "blockquote") {
+		return errors.New("document: structured blockquotes require version 13")
+	}
 	d.Version = CurrentVersion
 	return nil
+}
+
+func hasBlockKind(blocks []*Block, kind string) bool {
+	for _, b := range blocks {
+		if b != nil && (b.Kind == kind || hasBlockKind(b.Children, kind)) {
+			return true
+		}
+	}
+	return false
 }
 
 func (d *Document) Encode() (string, error) {
@@ -999,6 +1043,10 @@ func (d *Document) validateWithLeafRuns(leafOverrides map[string][]Run) error {
 			if parent != "columns" || len(b.Children) == 0 {
 				return errors.New("document: invalid column content")
 			}
+		case "blockquote":
+			if len(b.Children) == 0 || len(b.Runs) != 0 {
+				return errors.New("document: invalid blockquote content")
+			}
 		case "cell":
 			if parent != "row" {
 				return errors.New("document: cell outside row")
@@ -1007,7 +1055,7 @@ func (d *Document) validateWithLeafRuns(leafOverrides map[string][]Run) error {
 		default:
 			return fmt.Errorf("document: unsupported block %q", b.Kind)
 		}
-		if b.Kind != "table" && b.Kind != "row" && b.Kind != "columns" && b.Kind != "column" && len(b.Children) != 0 {
+		if b.Kind != "table" && b.Kind != "row" && b.Kind != "columns" && b.Kind != "column" && b.Kind != "blockquote" && len(b.Children) != 0 {
 			return errors.New("document: text block contains children")
 		}
 		for _, child := range b.Children {
@@ -1032,7 +1080,7 @@ func (d *Document) validateWithLeafRuns(leafOverrides map[string][]Run) error {
 // ListNesting is the number of ancestor list levels a block can continue.
 // A continuation paragraph or display formula sits one level below its marker.
 func (b *Block) ListNesting() int {
-	if isListKind(b.Kind) || b.Kind == "math" || b.Kind == "paragraph" {
+	if isListKind(b.Kind) || b.Kind == "math" || b.Kind == "paragraph" || b.Kind == "blockquote" {
 		return b.Indent
 	}
 	return 0

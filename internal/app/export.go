@@ -128,8 +128,22 @@ li > .arcmd-bg { margin: 0; }
 
 // htmlLang is the page's language as HTML names it.
 func htmlLang() string {
-	if i18n.English() {
+	switch {
+	case i18n.English():
 		return "en"
+	case i18n.Traditional():
+		return "zh-TW"
+	}
+	return "zh-CN"
+}
+
+// docxEastAsiaLang is the language Word reads a document's Chinese text
+// as: Traditional for an interface in Traditional Chinese, Simplified
+// otherwise. Unlike htmlLang it stays Chinese for an English interface,
+// since it names only the East Asian text.
+func docxEastAsiaLang() string {
+	if i18n.Traditional() {
+		return "zh-TW"
 	}
 	return "zh-CN"
 }

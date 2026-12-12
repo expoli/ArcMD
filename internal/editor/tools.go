@@ -34,7 +34,7 @@ func (e *Editor) insertItemAfter(prepare func(), item insertion) {
 			e.Engine.Insert(document.Columns())
 		case "rule":
 			e.Engine.Insert(document.NewBlock("rule", ""))
-		case "image", "pdf", "epub", "html", "db-link", "db-new":
+		case "image", "pdf", "epub", "html", "db-link", "db-new", "card":
 			// The host or inline picker completes the insertion after slash cleanup.
 		case "wiki":
 			e.Engine.Replace(e.Caret, e.Caret, "[[")
@@ -84,6 +84,9 @@ func (e *Editor) insertItemAfter(prepare func(), item insertion) {
 		if targetRel, viewID, snapMD, err := e.createDatabase(i18n.T("未命名数据库")); err == nil && targetRel != "" {
 			e.InsertDatabaseEmbed(targetRel, viewID, snapMD, dbDefaultInlineH)
 		}
+	}
+	if item.kind == "card" && e.pickCard != nil {
+		e.pickCard()
 	}
 }
 

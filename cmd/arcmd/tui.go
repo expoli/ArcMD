@@ -2313,7 +2313,7 @@ func (s *tuiSession) injectActiveSpace(tokens []string) []string {
 		"completion", "mcp", "skill", "clipper", "format-guide", "formats",
 		"native-host", "spaces", "space", "space:create", "space:switch",
 		"space:update", "space:remove", "plugins", "plugin",
-		"plugin:enable", "plugin:disable", "plugin:install", "plugin:uninstall",
+		"plugin:enable", "plugin:disable", "plugin:install", "plugin:update", "plugin:uninstall",
 		"favorites", "active", "reload", "doc", "docs", "board", "whiteboard",
 		"db", "database", "ask":
 		return tokens

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Ciao1019/ArcMD/internal/cards"
 	"github.com/Ciao1019/ArcMD/internal/i18n"
 	"github.com/Ciao1019/ArcMD/internal/space"
 	"github.com/Ciao1019/ArcMD/internal/vault"
@@ -54,6 +55,7 @@ func readTree(sp *space.Space) ([]*vault.Node, error) {
 	nodes, err := vault.Tree(sp.Root)
 	if err == nil {
 		nodes = dropTreeFolder(nodes, attachmentFolder(sp))
+		nodes = dropTreeFolder(nodes, cards.DirName)
 		if sp.AssetsDirName != "" {
 			nodes = dropTreeAssetsName(nodes, sp.AssetsDirName)
 		}
@@ -226,6 +228,7 @@ type rowFrame struct {
 	// slotSelf whether it sits at the dragged row's own original place.
 	slot, slotSelf bool
 	r, target      ui.Rect
+	el             ui.Element
 }
 
 // The kinds of listDrop.
@@ -254,41 +257,39 @@ type slotState struct {
 	emitted  bool
 }
 
-// dragGrab tracks a sidebar row actively lifted onto the floating drag card.
-type dragGrab struct {
-	active     bool
-	consumed   bool
-	space, rel string
-	count      int
-	dir        bool
-	openFolder bool
-	holdsOpen  bool
-	dim        bool
-	title      string
-	grabX      float32
-	grabY      float32
-	cardW      float32
-	x, y       float32
-	started    time.Time
+// dragRow is the sidebar row shown by the same floating card from lift to landing.
+type dragRow struct {
+	space, rel, title                            string
+	count                                        int
+	dir, openFolder, holdsOpen, dim, highlighted bool
 }
 
-// dragSettle glides a released floating card from its release coordinates
-// into its landed row's bounds over dragSettleDur.
+type dragCardPose struct {
+	x, y, w                  float32
+	lift, fillAlpha, opacity float32
+}
+
+// dragGrab follows the pointer at the offset where the row was pressed.
+type dragGrab struct {
+	dragRow
+	active, consumed    bool
+	grabX, grabY, cardW float32
+	x, y                float32
+	started             time.Time
+}
+
+// dragSettle keeps the release pose until the landing row has been laid out.
 type dragSettle struct {
-	active     bool
-	space, rel string
-	count      int
-	dir        bool
-	openFolder bool
-	holdsOpen  bool
-	dim        bool
-	title      string
-	fromX      float32
-	fromY      float32
-	fromW      float32
-	toRect     ui.Rect
-	hasTarget  bool
-	started    time.Time
+	dragRow
+	active  bool
+	from    dragCardPose
+	target  ui.Element
+	inset   float32
+	started time.Time
+}
+
+func (s *dragSettle) progress(now time.Time) float32 {
+	return listEase(min(max(float32(now.Sub(s.started))/float32(dragSettleDur), 0), 1))
 }
 
 // sidebarDrag is what the sidebar drags: a row of the list (dragged) or a
@@ -502,12 +503,31 @@ func (a *App) trackDragCard(e ui.Element) {
 	})
 }
 
+// refreshRowBounds updates cached resting boxes before drop hit-testing so
+// animated container height changes (such as pinHeight) or scrolling never
+// leave stale row coordinates behind.
+func (a *App) refreshRowBounds() {
+	for i := range a.rows {
+		if !a.rows[i].el.Valid() {
+			continue
+		}
+		lb := a.rows[i].el.LayoutBounds()
+		if lb.W > 0 && lb.H > 0 {
+			a.rows[i].r = lb
+			if a.rows[i].slot || a.rows[i].placeholder {
+				a.rows[i].target = lb
+			}
+		}
+	}
+}
+
 // listDrag tracks the insertion slot and spring-loaded folders under a drag.
 func (a *App) listDrag(e ui.Element) {
 	var lastDrop *listDrop
 	var lastPoint ui.Point
 	a.trackDragCard(e)
 	e.OnDragMove[sidebarDrag](func(d sidebarDrag, at ui.Point) {
+		a.refreshRowBounds()
 		a.listOver = a.updateListDrag(nil, d, at, a.rows)
 		lastDrop, lastPoint = a.listDrop, at
 		a.modelChanged()
@@ -527,6 +547,7 @@ func (a *App) listDrag(e ui.Element) {
 			a.listDrop = lastDrop
 		}
 		lastDrop = nil
+		a.refreshRowBounds()
 		a.listOver = a.updateListDrag(d, nil, at, a.rows)
 		a.modelChanged()
 	})
@@ -827,115 +848,243 @@ func (a *App) pinIn(sp *space.Space, rel string, index int) {
 	a.saveState()
 }
 
-// dragOverlayView draws the lifted floating card while a sidebar row is
-// dragged, and glides it smoothly into its target slot on release.
-func (a *App) dragOverlayView() {
-	c := ui.Current()
-	// A release away from a resting destination row has no landing glide.
-	canLand := a.dragGrab.space == a.state.Active && !a.pager.moving()
-	if a.carrying == nil && (a.dragGrab.consumed || a.dragGrab.active && !canLand) {
+// syncSidebarDrag runs after the drop handler (which may move or consume the
+// row) and before the tree and overlay observe the next model revision.
+func (a *App) syncSidebarDrag(now time.Time) bool {
+	if g := a.dragGrab; g.active && a.carrying == nil {
 		a.dragGrab = dragGrab{}
-		a.modelChanged()
-	}
-	now := c.Now()
-	switch {
-	case a.carrying != nil && a.dragGrab.active:
-		g := &a.dragGrab
-		lift := float32(1)
-		if !a.reduceMotion {
-			elapsed := now.Sub(g.started)
-			if elapsed < dragLiftDur {
-				lift = ui.EaseOut(min(max(float32(elapsed)/float32(dragLiftDur), 0), 1))
-				a.wakeModelAfter(time.Second / 60)
+		if !g.consumed && !a.reduceMotion && g.space == a.state.Active && !a.pager.moving() {
+			from := a.dragPose.Peek()
+			from.x, from.y, from.w = g.x, g.y, g.cardW
+			if from.fillAlpha == 0 {
+				from.fillAlpha = 0.85 + 0.15*from.lift
 			}
+			a.dragSettle = dragSettle{dragRow: g.dragRow, active: true, from: from, started: now}
+			return true // the new target gets its first layout in this frame
 		}
-		revealTarget := a.spaceSpring.id != "" || a.listDrop != nil && a.listDrop.kind == dropInto
-		ui.Overlay(func() {
-			a.floatingDragCard(g.x, g.y, g.cardW, lift, revealTarget, g.dir, g.openFolder, g.holdsOpen, g.dim, g.rel, g.title, max(1, g.count), true)
-		})
-	case a.dragSettle.active:
-		s := &a.dragSettle
-		elapsed := now.Sub(s.started)
-		if a.reduceMotion || !s.hasTarget || elapsed >= dragSettleDur {
-			a.dragSettle = dragSettle{}
-			a.modelChanged()
-			return
-		}
-		a.wakeModelAfter(time.Second / 60)
-		k := listEase(min(max(float32(elapsed)/float32(dragSettleDur), 0), 1))
-		x := s.fromX + (s.toRect.X-s.fromX)*k
-		y := s.fromY + (s.toRect.Y-s.fromY)*k
-		w := s.fromW + (s.toRect.W-s.fromW)*k
-		lift := 1 - k
-		ui.Overlay(func() {
-			a.floatingDragCard(x, y, w, lift, false, s.dir, s.openFolder, s.holdsOpen, s.dim, s.rel, s.title, max(1, s.count), false)
-		})
 	}
+	if s := &a.dragSettle; s.active {
+		remaining := dragSettleDur - now.Sub(s.started)
+		if !s.target.Valid() || s.space != a.state.Active || a.reduceMotion || remaining <= 0 {
+			a.dragSettle = dragSettle{}
+		} else {
+			a.wakeModelAfter(remaining)
+		}
+	}
+	return false
 }
 
-// floatingDragCard draws a lifted row card at (x, y) above the window; when
-// count > 1, stacked companion cards peek behind it and a count pill shows
-// how many items move together.
-func (a *App) floatingDragCard(x, y, w, lift float32, revealTarget, dir, openFolder, holdsOpen, dim bool, rel, title string, count int, label bool) {
-	c := ui.Current()
-	t := c.Theme()
-	look := dragCardColors(t, a.look)
-	rh, rad, insetY := a.sidebarRowHeight(), a.sidebarRowRadius(), a.sidebarRowInsetY()
-	gap := float32(9)
-	if dir {
-		gap = 10
-	}
-	card := ui.Row().Key("drag-card").Style(style.Position(style.Absolute), style.Left(x), style.Top(y), style.PaddingStart(10), style.PaddingEnd(8), style.Gap(gap), style.Align(style.Center), style.Background(style.Transparent)).Style(style.Width(max(48, w)), style.Height(rh)).
-		IgnoreInput(true)
-	if revealTarget {
-		card.Style(ui.LiveOpacity(0.68))
-	}
-	if label {
-		card.Label(title)
-	}
-	card.Draw(func(p *ui.Painter, r ui.Rect) {
-		grow := 1.5 * lift
-		fr := ui.Rect{X: r.X - grow, Y: r.Y + insetY - grow*0.6, W: r.W + 2*grow, H: r.H - 2*insetY + 1.2*grow}
-		if count > 1 && lift > 0.01 {
-			layers := min(count-1, 2)
-			for layer := layers; layer >= 1; layer-- {
-				lf := float32(layer) * lift
-				sr := ui.Rect{
-					X: fr.X + 3*lf,
-					Y: fr.Y + 4*lf,
-					W: max(32, fr.W-6*lf),
-					H: fr.H,
-				}
-				p.Shadow(sr, rad, 0, 1+3*lift, 2+8*lift, 0, scaleAlpha(look.shadow, 0.45*lift))
-				p.Fill(sr, scaleAlpha(look.fill, 0.92), rad)
-				p.Border(sr, scaleAlpha(look.rim, 0.85*lift), 1, rad)
-			}
+// updateDragPose changes only the floating row on animation frames. Pointer
+// moves and target changes also update it immediately, even while held still.
+func (a *App) updateDragPose(now time.Time) bool {
+	if g := &a.dragGrab; g.active && a.carrying != nil {
+		lift := float32(1)
+		if !a.reduceMotion {
+			lift = ui.EaseOut(min(max(float32(now.Sub(g.started))/float32(dragLiftDur), 0), 1))
 		}
-		p.Shadow(fr, rad, 0, 1+5*lift, 3+15*lift, 0, scaleAlpha(look.shadow, 0.2+0.8*lift))
-		p.Fill(fr, look.fill, rad)
-		if lift > 0.01 {
-			p.Border(fr, scaleAlpha(look.rim, lift), 1, rad)
+		opacity := float32(1)
+		if a.spaceSpring.id != "" || a.listDrop != nil && a.listDrop.kind == dropInto {
+			opacity = .68
+		}
+		fillAlpha := 0.85 + 0.15*lift
+		a.dragPose.Set(dragCardPose{g.x, g.y, g.cardW, lift, fillAlpha, opacity})
+		return lift < 1
+	}
+	if s := &a.dragSettle; s.active {
+		pose := s.from
+		done := now.Sub(s.started) >= dragSettleDur
+		if r := s.target.Bounds(); r.W > 0 && r.H > 0 {
+			k := s.progress(now)
+			if done {
+				k = 1
+			}
+			pose.x += (r.X + s.inset - pose.x) * k
+			pose.y += (r.Y - pose.y) * k
+			pose.w += (r.W - s.inset - pose.w) * k
+			pose.lift *= 1 - k
+			pose.fillAlpha *= 1 - k
+			pose.opacity += (1 - pose.opacity) * k
+		} else if done {
+			pose.lift = 0
+			pose.fillAlpha = 0
+			pose.opacity = 1
+		}
+		a.dragPose.Set(pose)
+		if done {
+			a.modelChanged()
+			return false
+		}
+		return true
+	}
+	return false
+}
+
+type dragCardKey struct {
+	space, rel, title          string
+	count                      int
+	dir, openFolder, holdsOpen bool
+}
+
+func (a *App) dragOverlayView() {
+	c := ui.Current()
+	a.dragPose = ui.NewSignal(dragCardPose{opacity: 1})
+	clock := ui.OnFrame(func(f ui.Frame) bool { return a.updateDragPose(f.Now) })
+	ui.Watch(a.watchModel, func(_, _ uint64) {
+		if a.updateDragPose(c.Now()) {
+			clock.Start()
 		}
 	})
-	card.Children(func() {
-		if dir {
-			folderGlyph(a.look, openFolder, holdsOpen)
-		} else if icon := fileIcon(rel, title, a.sidebarRowIconSize()); dim {
-			icon.Style(ui.LiveOpacity(closedIconAlpha))
-		}
-		ink := style.Palette.Text
-		if dim {
-			ink = closedInk(t)
-		}
-		name := ui.Text(docName(title)).Style(style.FontSize(a.sidebarRowFontSize()), style.TextColor(ink), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
-		if dir {
-			name.Style(style.FontWeight(style.Weight(500)))
-		}
-		if count > 1 {
-			ui.Box().Key("drag-count").Style(style.Height(19), style.MinWidth(19), style.Padding(0, 6, 0, 6), style.Radius(9.5), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center), style.Background(look.badgeFill)).Children(func() {
-				ui.Text(fmt.Sprint(count)).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(look.badgeText), style.NoWrap(true))
+	ui.Show(func() bool {
+		a.watchModel()
+		return a.dragGrab.active || a.dragSettle.active
+	}, func() {
+		ui.Overlay(func() {
+			ui.DynamicOn(func() dragCardKey {
+				a.watchModel()
+				row := a.dragSettle.dragRow
+				if a.dragGrab.active {
+					row = a.dragGrab.dragRow
+				}
+				return dragCardKey{
+					space:      row.space,
+					rel:        row.rel,
+					title:      row.title,
+					count:      row.count,
+					dir:        row.dir,
+					openFolder: row.openFolder,
+					holdsOpen:  row.holdsOpen,
+				}
+			}, func(dragCardKey) {
+				row := a.dragSettle.dragRow
+				if a.dragGrab.active {
+					row = a.dragGrab.dragRow
+				}
+				a.floatingDragCard(row, a.dragPose)
 			})
+		})
+	})
+}
+
+func (a *App) floatingDragCard(row dragRow, pose *ui.Signal[dragCardPose]) {
+	c := ui.Current()
+	fallbackTheme := c.Theme()
+	themeOf := func() *ui.Theme {
+		if a.chromeTheme != nil {
+			return a.chromeTheme
 		}
+		return fallbackTheme
+	}
+	isHighlighted := func() bool {
+		if a.dragGrab.active {
+			return a.dragGrab.highlighted
+		}
+		if a.dragSettle.active {
+			return a.dragSettle.highlighted
+		}
+		return row.highlighted
+	}
+	isDim := func() bool {
+		if a.dragGrab.active {
+			return a.dragGrab.dim
+		}
+		if a.dragSettle.active {
+			return a.dragSettle.dim
+		}
+		return row.dim
+	}
+	rh, rad, insetY := a.sidebarRowHeight(), a.sidebarRowRadius(), a.sidebarRowInsetY()
+	gap := float32(9)
+	if row.dir {
+		gap = 10
+	}
+	// A window-level overlay needs the space's palette for both text and icons.
+	surface := ui.Themed(func() *ui.Theme {
+		a.watchModel()
+		return themeOf()
+	}).Style(style.Background(style.Transparent), style.Position(style.Absolute),
+		style.Left(func() float32 { return pose.Get().x }), style.Top(func() float32 { return pose.Get().y }),
+		style.Width(func() float32 { return max(0, pose.Get().w) }), style.Height(rh),
+		ui.LiveOpacity(func() float32 { return pose.Get().opacity })).IgnoreInput(true)
+	surface.Children(func() {
+		card := ui.Row().Key("drag-card").Style(style.Width(style.Fill), style.Height(rh), style.PaddingStart(10), style.PaddingEnd(8), style.Gap(gap), style.Align(style.Center)).IgnoreInput(true)
+		card.Label(func() string {
+			a.watchModel()
+			if a.dragGrab.active {
+				return row.title
+			}
+			return ""
+		})
+		ui.Watch(func() dragCardPose { return pose.Get() }, func(_, _ dragCardPose) { card.Repaint() })
+		card.Draw(func(p *ui.Painter, r ui.Rect) {
+			t := themeOf()
+			look := dragCardColors(t, a.look)
+			cur := pose.Peek()
+			lift := cur.lift
+			grow := 1.5 * lift
+			fr := ui.Rect{X: r.X - grow, Y: r.Y + insetY - grow*0.6, W: r.W + 2*grow, H: r.H - 2*insetY + 1.2*grow}
+			if row.count > 1 && lift > 0.01 {
+				layers := min(row.count-1, 2)
+				for layer := layers; layer >= 1; layer-- {
+					lf := float32(layer) * lift
+					sr := ui.Rect{
+						X: fr.X + 3*lf,
+						Y: fr.Y + 4*lf,
+						W: max(32, fr.W-6*lf),
+						H: fr.H,
+					}
+					p.Shadow(sr, rad, 0, 1+3*lift, 2+8*lift, 0, scaleAlpha(look.shadow, 0.45*lift))
+					p.Fill(sr, scaleAlpha(look.fill, 0.92*lift), rad)
+					p.Border(sr, scaleAlpha(look.rim, 0.85*lift), 1, rad)
+				}
+			}
+			p.Shadow(fr, rad, 0, 1+5*lift, 3+15*lift, 0, scaleAlpha(look.shadow, lift))
+			if isHighlighted() {
+				p.Fill(fr, glass(t).Mix(look.fill, lift), rad)
+			} else {
+				p.Fill(fr, scaleAlpha(look.fill, cur.fillAlpha), rad)
+			}
+			if lift > 0.01 {
+				p.Border(fr, scaleAlpha(look.rim, lift), 1, rad)
+			}
+		})
+		card.Children(func() {
+			if row.dir {
+				folderGlyph(a.look, row.openFolder, row.holdsOpen)
+			} else if icon := fileIcon(row.rel, row.title, a.sidebarRowIconSize()); icon != (ui.Element{}) {
+				icon.Style(ui.LiveOpacity(func() float32 {
+					a.watchModel()
+					if isDim() {
+						return closedIconAlpha
+					}
+					return 1
+				}))
+			}
+			ink := func() style.Color {
+				a.watchModel()
+				t := themeOf()
+				if isDim() {
+					return closedInk(t)
+				}
+				return t.Text
+			}
+			name := ui.Text(docName(row.title)).Style(style.FontSize(a.sidebarRowFontSize()), style.TextColor(ink), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
+			if row.dir {
+				name.Style(style.FontWeight(style.Weight(500)))
+			}
+			if row.count > 1 {
+				badgeFill := func() style.Color {
+					a.watchModel()
+					return dragCardColors(themeOf(), a.look).badgeFill
+				}
+				badgeText := func() style.Color {
+					a.watchModel()
+					return dragCardColors(themeOf(), a.look).badgeText
+				}
+				ui.Box().Key("drag-count").Style(style.Height(19), style.MinWidth(19), style.Padding(0, 6, 0, 6), style.Radius(9.5), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center), style.Background(badgeFill), ui.LiveOpacity(func() float32 { return pose.Get().lift })).Children(func() {
+					ui.Text(fmt.Sprint(row.count)).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(badgeText), style.NoWrap(true))
+				})
+			}
+		})
 	})
 }
 

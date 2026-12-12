@@ -88,7 +88,7 @@ type spaceHomeCacheKey struct {
 	indexPtr       *search.Index
 	year           int
 	yearDay        int
-	english        bool
+	language       string
 }
 
 type spaceHomeDBRow struct {
@@ -489,8 +489,11 @@ func (a *App) appendQuickCapture(sp *space.Space, text string, choice int, now t
 	var err error
 	if choice == 1 {
 		rel = "灵感摘录.md"
-		if i18n.English() {
+		switch {
+		case i18n.English():
 			rel = "Ideas Inbox.md"
+		case i18n.Traditional():
+			rel = "靈感摘錄.md"
 		}
 		entry = "- **" + stamp + "** " + strings.ReplaceAll(text, "\n", " ")
 		separator = "\n"
@@ -580,13 +583,13 @@ func (a *App) createDeskDoc(sp *space.Space, title string, choice int) (string, 
 		if i18n.English() {
 			body = fmt.Sprintf("# %s\n\n## Key Ideas\n\n\n## Highlights & Notes\n\n", title)
 		} else {
-			body = fmt.Sprintf("# %s\n\n## 核心观点\n\n\n## 摘录与思考\n\n", title)
+			body = fmt.Sprintf(i18n.T("# %s\n\n## 核心观点\n\n\n## 摘录与思考\n\n"), title)
 		}
 	case 2:
 		if i18n.English() {
 			body = fmt.Sprintf("# %s\n\n## Highlights\n\n\n## Next Week\n\n", title)
 		} else {
-			body = fmt.Sprintf("# %s\n\n## 本周进展\n\n\n## 下周计划\n\n", title)
+			body = fmt.Sprintf(i18n.T("# %s\n\n## 本周进展\n\n\n## 下周计划\n\n"), title)
 		}
 	default:
 		body = fmt.Sprintf("# %s\n\n", title)
@@ -853,8 +856,11 @@ func (a *App) renderDeskHeader(sp *space.Space, data spaceHomeData, pal spaceDes
 	}
 
 	greetFont := "Songti SC"
-	if i18n.English() {
+	switch {
+	case i18n.English():
 		greetFont = "Georgia"
+	case i18n.Traditional():
+		greetFont = "Songti TC"
 	}
 	greetSize := float32(30)
 	if compact {
@@ -2719,7 +2725,7 @@ func (a *App) ensureSpaceHomeData(sp *space.Space, now time.Time) spaceHomeData 
 		indexPtr:   ix,
 		year:       now.Year(),
 		yearDay:    now.YearDay(),
-		english:    i18n.English(),
+		language:   i18n.Language(),
 	}
 	h := &a.home
 	h.wanted = key
@@ -2754,7 +2760,7 @@ func (a *App) ensureSpaceHomeData(sp *space.Space, now time.Time) spaceHomeData 
 			return h.cache
 		}
 	}
-	if h.cacheKey.spaceID == key.spaceID && h.cacheKey.root == key.root && h.cacheKey.english == key.english {
+	if h.cacheKey.spaceID == key.spaceID && h.cacheKey.root == key.root && h.cacheKey.language == key.language {
 		return h.cache
 	}
 	return spaceHomeData{loading: true}
@@ -3477,7 +3483,7 @@ func formatTotalWords(n int) string {
 		return fmt.Sprintf("%s words", formatCommaInt(n))
 	}
 	if n >= 10000 {
-		return fmt.Sprintf("%.1f 万字", float64(n)/10000)
+		return fmt.Sprintf(i18n.T("%.1f 万字"), float64(n)/10000)
 	}
 	return fmt.Sprintf("%s 字", formatCommaInt(n))
 }
@@ -3533,7 +3539,7 @@ func shortDayTick(d, now time.Time, weekMode bool) string {
 			return d.Format("Mon")
 		}
 		wd := [...]string{"周日", "周一", "周二", "周三", "周四", "周五", "周六"}
-		return wd[d.Weekday()]
+		return i18n.T(wd[d.Weekday()])
 	}
 	return fmt.Sprintf("%d/%d", int(d.Month()), d.Day())
 }

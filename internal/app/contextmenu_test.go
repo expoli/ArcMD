@@ -510,6 +510,20 @@ func TestApplyLanguageSyncsMyGoLocale(t *testing.T) {
 			wantLocale: "",
 		},
 		{
+			name:       "explicit zh-Hant sets zh-Hant locale",
+			prefLang:   "zh-Hant",
+			preferred:  []string{"en-US"},
+			wantI18n:   "zh-Hant",
+			wantLocale: "zh-Hant",
+		},
+		{
+			name:       "follow system on Taiwan OS shows Traditional and leaves MyGo to match",
+			prefLang:   "",
+			preferred:  []string{"zh-TW", "en-US"},
+			wantI18n:   "zh-Hant",
+			wantLocale: "",
+		},
+		{
 			name:       "follow system on English OS clears saved override",
 			prefLang:   "",
 			preferred:  []string{"en-US"},

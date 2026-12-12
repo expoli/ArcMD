@@ -1451,6 +1451,57 @@ func handlePluginInstall(ctx cliExecContext) int {
 	return 0
 }
 
+func handlePluginRegistry(ctx cliExecContext) int {
+	params := map[string]any{}
+	if value := ctx.kv.get("url"); value != "" {
+		params["url"] = value
+	}
+	if ctx.kv.flag("reset") {
+		params["reset"] = true
+	}
+	res, live, code := execControlAction(ctx, "plugin.registry", params)
+	if code != 0 {
+		return code
+	}
+	if ctx.kv.JSON {
+		return writeControlJSON(ctx, res, live)
+	}
+	fmt.Fprintln(ctx.stdout, strVal(normalizeMap(res), "effectiveURL"))
+	return 0
+}
+
+func handlePluginUpdate(ctx cliExecContext) int {
+	params := map[string]any{}
+	if id := strings.TrimSpace(ctx.kv.get("id")); id != "" {
+		params["id"] = id
+	}
+	if ctx.kv.flag("check") {
+		params["check"] = true
+	}
+	if allow := splitComma(ctx.kv.get("allow")); len(allow) > 0 {
+		params["allowPermissions"] = allow
+	}
+	res, live, code := execControlAction(ctx, "plugin.update", params)
+	if code != 0 {
+		return code
+	}
+	return writePluginUpdateResult(ctx, res, live)
+}
+
+func writePluginUpdateResult(ctx cliExecContext, res any, live bool) int {
+	summary := normalizeMap(res)
+	complete := intVal(summary, "failedCount") == 0 && intVal(summary, "confirmationCount") == 0
+	if ctx.kv.JSON {
+		writeJSON(ctx.stdout, map[string]any{"ok": complete, "liveWindow": live, "result": res})
+	} else {
+		formatPluginUpdateOutput(ctx.stdout, summary)
+	}
+	if !complete {
+		return 1
+	}
+	return 0
+}
+
 func handlePluginUninstall(ctx cliExecContext) int {
 	id := strings.TrimSpace(ctx.kv.get("id"))
 	if id == "" {
@@ -2527,6 +2578,34 @@ func buildCLIRegistry() []CommandSpec {
 			Examples:    []string{`arcmd plugin:install source="dev.arcmd.image-host"`, `arcmd plugin:install source="./my-plugin.zip"`},
 			NoSpaceHint: true,
 			Handler:     handlePluginInstall,
+		},
+		{
+			Name:        "plugin:registry",
+			Category:    "Plugins",
+			Summary:     "Query or save the plugin catalog URL",
+			Usage:       "plugin:registry [url=<https-url>] [reset] [json]",
+			Params:      []ParamSpec{{Name: "url", ValueHint: "<https-url>", Description: "HTTPS catalog index URL"}},
+			Flags:       []FlagSpec{{Name: "reset", Description: "Restore the official catalog"}, {Name: "json", Description: "Output structured JSON"}},
+			NoSpaceHint: true,
+			Handler:     handlePluginRegistry,
+		},
+		{
+			Name:     "plugin:update",
+			Category: "Plugins",
+			Summary:  "Check for or install updates for installed catalog plugins",
+			Usage:    "plugin:update [id=<plugin-id>] [check] [allow=<permission,...>] [json]",
+			Params: []ParamSpec{
+				{Name: "id", Aliases: []string{"name"}, ValueHint: "<plugin-id>", Complete: "plugin", Description: "Optional plugin ID (default: all installed plugins)"},
+				{Name: "allow", ValueHint: "<permission,...>", Description: "Grant listed new permissions when updating one named plugin"},
+			},
+			Flags: []FlagSpec{
+				{Name: "check", Description: "Only check for available updates without installing"},
+				{Name: "json", Description: "Output structured JSON"},
+			},
+			Positional:  []string{"id"},
+			Examples:    []string{`arcmd plugin:update`, `arcmd plugin:update check`, `arcmd plugin:update id="dev.arcmd.cloud-sync"`},
+			NoSpaceHint: true,
+			Handler:     handlePluginUpdate,
 		},
 		{
 			Name:     "plugin:uninstall",

@@ -35,6 +35,13 @@ type Engine struct {
 	hidden               map[string]string
 	toggleFolds          map[string]bool // View overrides for authored toggle defaults, keyed by block ID.
 	textChange           TextChange
+	nextTxID             uint64
+	nextHistoryID        uint64
+	nextTxSubID          uint64
+	preeditLeafID        string
+	preeditStart         int
+	preeditEnd           int
+	txListeners          []txListenerEntry
 	// OnChange schedules observers after a content or selection change.
 	OnChange           func()
 	OnBeforeChange     func()
@@ -78,11 +85,33 @@ func (e *Engine) Capture() Snapshot {
 	return Snapshot{e.Doc.Clone(), e.Anchor, e.Caret, e.Typing, e.Explicit}
 }
 
-func (e *Engine) Restore(s Snapshot) {
+func (e *Engine) restoreSnapshot(s Snapshot) {
 	e.notifyBeforeChange()
 	e.Doc, e.Anchor, e.Caret = s.Doc.Clone(), s.Anchor, s.Caret
 	e.Typing, e.Explicit = s.Typing, s.Explicit
 	e.changed()
+}
+
+func (e *Engine) Restore(s Snapshot) {
+	beforeRev, beforeVer := e.revision, e.version
+	var beforeDoc *Document
+	if e.hasTxListeners() && e.Doc != nil {
+		beforeDoc = e.Doc.Clone()
+	}
+	e.restoreSnapshot(s)
+	var afterDoc *Document
+	if e.hasTxListeners() && e.Doc != nil {
+		afterDoc = e.Doc.Clone()
+	}
+	e.emitTx(TxEvent{
+		Kind:           TxReplaceDocument,
+		BeforeRevision: beforeRev,
+		AfterRevision:  e.revision,
+		BeforeVersion:  beforeVer,
+		AfterVersion:   e.version,
+		BeforeDoc:      beforeDoc,
+		AfterDoc:       afterDoc,
+	})
 }
 
 func (e *Engine) SetSelection(a, z int) {
@@ -110,15 +139,30 @@ func (e *Engine) Edit(change func()) {
 	e.depth++
 	defer func() { e.depth--; e.indexDoc = nil }()
 	e.notifyBeforeChange()
+	beforeRev, beforeVer := e.revision, e.version
 	before := e.Capture()
 	change()
 	dropStrayColors(e.Doc.Blocks)
 	if SameDocument(before.Doc, e.Doc) {
 		return
 	}
-	e.recordUndo(historyEntry{state: before})
+	histID := e.recordUndo(historyEntry{state: before})
 	e.version++
 	e.changed()
+	var afterDoc *Document
+	if e.hasTxListeners() && e.Doc != nil {
+		afterDoc = e.Doc.Clone()
+	}
+	e.emitTx(TxEvent{
+		HistoryID:      histID,
+		Kind:           TxCommit,
+		BeforeRevision: beforeRev,
+		AfterRevision:  e.revision,
+		BeforeVersion:  beforeVer,
+		AfterVersion:   e.version,
+		BeforeDoc:      before.Doc,
+		AfterDoc:       afterDoc,
+	})
 }
 
 // dropStrayColors clears the color of blocks no longer callouts, as a
@@ -234,11 +278,45 @@ func (e *Engine) Undo() {
 	if !e.CanUndo() {
 		return
 	}
+	beforeRev, beforeVer := e.revision, e.version
 	entry := e.undo[len(e.undo)-1]
-	e.redo = append(e.redo, e.captureHistory(entry.blockID))
-	e.restoreHistory(entry)
+	redoEntry := e.captureHistory(entry.blockID)
+	redoEntry.txID = entry.txID
+	if entry.hasEditRange {
+		redoEntry.hasEditRange = true
+		redoEntry.editStart = entry.editStart
+		redoEntry.editEnd = entry.editStart + entry.insertLen
+		redoEntry.insertLen = entry.editEnd - entry.editStart
+	}
+	e.redo = append(e.redo, redoEntry)
+	var beforeDoc *Document
+	if entry.blockID == "" && e.hasTxListeners() && e.Doc != nil {
+		beforeDoc = e.Doc.Clone()
+	}
+	leafID, beforeText, afterText := e.restoreHistory(entry)
 	e.undo = e.undo[:len(e.undo)-1]
 	e.version++
+	var afterDoc *Document
+	if entry.blockID == "" && e.hasTxListeners() && e.Doc != nil {
+		afterDoc = e.Doc.Clone()
+	}
+	e.emitTx(TxEvent{
+		HistoryID:      entry.txID,
+		Kind:           TxUndo,
+		BeforeRevision: beforeRev,
+		AfterRevision:  e.revision,
+		BeforeVersion:  beforeVer,
+		AfterVersion:   e.version,
+		LeafID:         leafID,
+		BeforeText:     beforeText,
+		AfterText:      afterText,
+		HasEditRange:   redoEntry.hasEditRange,
+		EditStart:      redoEntry.editStart,
+		EditEnd:        redoEntry.editEnd,
+		InsertLen:      redoEntry.insertLen,
+		BeforeDoc:      beforeDoc,
+		AfterDoc:       afterDoc,
+	})
 }
 
 func (e *Engine) Redo() {
@@ -248,11 +326,45 @@ func (e *Engine) Redo() {
 	if !e.CanRedo() {
 		return
 	}
+	beforeRev, beforeVer := e.revision, e.version
 	entry := e.redo[len(e.redo)-1]
-	e.undo = append(e.undo, e.captureHistory(entry.blockID))
-	e.restoreHistory(entry)
+	undoEntry := e.captureHistory(entry.blockID)
+	undoEntry.txID = entry.txID
+	if entry.hasEditRange {
+		undoEntry.hasEditRange = true
+		undoEntry.editStart = entry.editStart
+		undoEntry.editEnd = entry.editStart + entry.insertLen
+		undoEntry.insertLen = entry.editEnd - entry.editStart
+	}
+	e.undo = append(e.undo, undoEntry)
+	var beforeDoc *Document
+	if entry.blockID == "" && e.hasTxListeners() && e.Doc != nil {
+		beforeDoc = e.Doc.Clone()
+	}
+	leafID, beforeText, afterText := e.restoreHistory(entry)
 	e.redo = e.redo[:len(e.redo)-1]
 	e.version++
+	var afterDoc *Document
+	if entry.blockID == "" && e.hasTxListeners() && e.Doc != nil {
+		afterDoc = e.Doc.Clone()
+	}
+	e.emitTx(TxEvent{
+		HistoryID:      entry.txID,
+		Kind:           TxRedo,
+		BeforeRevision: beforeRev,
+		AfterRevision:  e.revision,
+		BeforeVersion:  beforeVer,
+		AfterVersion:   e.version,
+		LeafID:         leafID,
+		BeforeText:     beforeText,
+		AfterText:      afterText,
+		HasEditRange:   undoEntry.hasEditRange,
+		EditStart:      undoEntry.editStart,
+		EditEnd:        undoEntry.editEnd,
+		InsertLen:      undoEntry.insertLen,
+		BeforeDoc:      beforeDoc,
+		AfterDoc:       afterDoc,
+	})
 }
 
 func styleAtRange(runs []Run, start, a, z int) Style {
@@ -752,6 +864,23 @@ func (e *Engine) Enter(soft bool) {
 	if e.enterMath(leaf) || e.enterCodeFence(leaf) || e.enterMermaidExit(leaf) || e.enterRawExit(leaf) || e.enterPipeTable(leaf) {
 		return
 	}
+	if e.Anchor == e.Caret && leaf.Block.Kind == "paragraph" && leaf.Start == leaf.End && leaf.Owner != leaf.Block.ID && leaf.Index+1 == len(*leaf.Parent) {
+		if quote := enclosingQuote(e.BlockByID(leaf.Owner), leaf.Parent); quote != nil {
+			// Enter on the final empty line continues writing outside the quote.
+			e.Edit(func() {
+				parent, i := e.find(quote.ID)
+				quote.Children = quote.Children[:leaf.Index]
+				leaf.Block.Indent = quote.Indent
+				if len(quote.Children) == 0 {
+					(*parent)[i] = leaf.Block
+				} else {
+					*parent = slices.Insert(*parent, i+1, leaf.Block)
+				}
+				e.FocusBlock(leaf.Block.ID)
+			})
+			return
+		}
+	}
 	if (leaf.Block.Kind == "image" || isWhiteboardBlockLang(leaf.Block)) && leaf.Parent != nil {
 		e.Edit(func() {
 			next := NewBlock("paragraph", "")
@@ -822,6 +951,18 @@ func (e *Engine) Enter(soft bool) {
 		return
 	}
 	e.Replace(a, z, "\n")
+}
+
+func enclosingQuote(owner *Block, children *[]*Block) *Block {
+	if owner.Kind == "blockquote" && &owner.Children == children {
+		return owner
+	}
+	for _, child := range owner.Children {
+		if q := enclosingQuote(child, children); q != nil {
+			return q
+		}
+	}
+	return nil
 }
 
 // OpenToggle gives the toggle id an empty line of content, indented under

@@ -61,14 +61,18 @@ func foldReach(blocks []*Block, i int) int {
 	return n
 }
 
-// siblingLists are the lists of blocks folding works in: the page and the
-// columns of column layouts.
+// siblingLists collects each writing area with its own heading and list scope.
 func siblingLists(d *Document) [][]*Block {
 	out := [][]*Block{d.Blocks}
-	for _, b := range d.Blocks {
-		if b.Kind == "columns" {
-			for _, column := range b.Children {
-				out = append(out, column.Children)
+	for i := 0; i < len(out); i++ {
+		for _, b := range out[i] {
+			switch b.Kind {
+			case "blockquote":
+				out = append(out, b.Children)
+			case "columns":
+				for _, column := range b.Children {
+					out = append(out, column.Children)
+				}
 			}
 		}
 	}
@@ -117,6 +121,13 @@ func (d *Document) HiddenBlocks() map[string]string {
 
 func (d *Document) hiddenBlocks(isFolded func(*Block) bool) map[string]string {
 	hidden := map[string]string{}
+	var hide func([]*Block, string)
+	hide = func(blocks []*Block, by string) {
+		for _, b := range blocks {
+			hidden[b.ID] = by
+			hide(b.Children, by)
+		}
+	}
 	for _, list := range siblingLists(d) {
 		for i := 0; i < len(list); i++ {
 			b := list[i]
@@ -124,15 +135,7 @@ func (d *Document) hiddenBlocks(isFolded func(*Block) bool) map[string]string {
 				continue
 			}
 			n := foldReach(list, i)
-			for _, h := range list[i+1 : i+1+n] {
-				hidden[h.ID] = b.ID
-				// What a hidden column layout holds is hidden with it.
-				for _, column := range h.Children {
-					for _, inner := range column.Children {
-						hidden[inner.ID] = b.ID
-					}
-				}
-			}
+			hide(list[i+1:i+1+n], b.ID)
 			i += n
 		}
 	}

@@ -335,6 +335,30 @@ func (d *Document) RenderPage(i int, targetWidthPx int, extraRotate int) (*image
 	return d.renderFallbackPage(i, w, h, rot)
 }
 
+// TextInRect extracts glyphs inside a crop in displayed page coordinates.
+// Readers without positional text can still quote a full page. A partial
+// crop with no reliable text layer is represented by its image alone.
+func (d *Document) TextInRect(page int, rect NormRect, extraRotate int) string {
+	if d == nil || page < 0 || page >= len(d.pages) {
+		return ""
+	}
+	x0, y0 := max(0, rect.X), max(0, rect.Y)
+	x1, y1 := min(1, rect.X+rect.W), min(1, rect.Y+rect.H)
+	if !(x0 < x1 && y0 < y1) {
+		return ""
+	}
+	if x0 == 0 && x1 == 1 && y0 == 0 && y1 == 1 {
+		return d.PageText(page)
+	}
+	rect = RotateNormRect(NormRect{X: x0, Y: y0, W: x1 - x0, H: y1 - y0}, -extraRotate)
+	d.closedMu.RLock()
+	defer d.closedMu.RUnlock()
+	if reader, ok := d.plat.(interface{ textInRect(int, NormRect) string }); !d.closed && ok {
+		return cleanExtractedText(reader.textInRect(page, rect))
+	}
+	return ""
+}
+
 // PageText extracts plain Unicode text from 0-based page i.
 func (d *Document) PageText(i int) string {
 	if d == nil || i < 0 || i >= len(d.pages) {

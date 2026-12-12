@@ -87,7 +87,7 @@ func buildAppPropsXML() []byte {
 	return buf.Bytes()
 }
 
-func buildStylesXML(pal Palette) []byte {
+func buildStylesXML(pal Palette, eastAsia string) []byte {
 	textHex := hexRGB(pal.Text)
 	mutedHex := hexRGB(pal.TextMuted)
 	accentHex := hexRGB(pal.Accent)
@@ -98,13 +98,18 @@ func buildStylesXML(pal Palette) []byte {
 	buf.WriteString(xmlHeader)
 	fmt.Fprintf(&buf, `<w:styles xmlns:w="%s">`, nsW)
 
-	// Document defaults: CJK + Latin font pairing (Calibri + PingFang SC)
+	// Document defaults: CJK + Latin font pairing (Calibri + PingFang SC or
+	// TC). Styles and runs that set other fonts leave eastAsia out, so
+	// Chinese text everywhere takes this one.
 	buf.WriteString(`<w:docDefaults>`)
 	buf.WriteString(`<w:rPrDefault><w:rPr>`)
-	buf.WriteString(`<w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:eastAsia="PingFang SC" w:cs="Calibri"/>`)
+	fmt.Fprintf(&buf, `<w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:eastAsia="%s" w:cs="Calibri"/>`, cjkFontFor(eastAsia).name)
 	fmt.Fprintf(&buf, `<w:color w:val="%s"/>`, textHex)
 	buf.WriteString(`<w:sz w:val="22"/><w:szCs w:val="22"/>`)
-	buf.WriteString(`<w:lang w:val="en-US" w:eastAsia="zh-CN" w:bidi="ar-SA"/>`)
+	if eastAsia == "" {
+		eastAsia = "zh-CN"
+	}
+	fmt.Fprintf(&buf, `<w:lang w:val="en-US" w:eastAsia="%s" w:bidi="ar-SA"/>`, xmlAttr(eastAsia))
 	buf.WriteString(`</w:rPr></w:rPrDefault>`)
 	buf.WriteString(`<w:pPrDefault><w:pPr>`)
 	buf.WriteString(`<w:widowControl/>`)
@@ -211,20 +216,59 @@ func buildStylesXML(pal Palette) []byte {
 	// InlineCode character style
 	buf.WriteString(`<w:style w:type="character" w:styleId="InlineCode">`)
 	buf.WriteString(`<w:name w:val="Inline Code"/><w:basedOn w:val="DefaultParagraphFont"/>`)
-	fmt.Fprintf(&buf, `<w:rPr><w:rFonts w:ascii="Menlo" w:hAnsi="Menlo" w:eastAsia="PingFang SC" w:cs="Consolas"/><w:sz w:val="20"/><w:szCs w:val="20"/><w:shd w:val="clear" w:color="auto" w:fill="%s"/></w:rPr>`, codeFillHex)
+	fmt.Fprintf(&buf, `<w:rPr><w:rFonts w:ascii="Menlo" w:hAnsi="Menlo" w:cs="Consolas"/><w:sz w:val="20"/><w:szCs w:val="20"/><w:shd w:val="clear" w:color="auto" w:fill="%s"/></w:rPr>`, codeFillHex)
 	buf.WriteString(`</w:style>`)
 
 	buf.WriteString(`</w:styles>`)
 	return buf.Bytes()
 }
 
-func buildFontTableXML() []byte {
+// cjkFont is the Chinese font of a document: its name, the font Windows
+// uses in its place, and that font's charset (hex, as fontTable writes
+// it: 86 for GB2312, 88 for Big5).
+type cjkFont struct{ name, alt, charset string }
+
+// cjkFontFor picks the Chinese font for the East Asian language lang:
+// PingFang TC for Traditional Chinese (a Hant script, or with no script
+// Taiwan, Hong Kong or Macau), PingFang SC otherwise.
+func cjkFontFor(lang string) cjkFont {
+	if traditionalTag(lang) {
+		return cjkFont{"PingFang TC", "Microsoft JhengHei", "88"}
+	}
+	return cjkFont{"PingFang SC", "Microsoft YaHei", "86"}
+}
+
+// traditionalTag reports whether the Chinese tag lang is written in
+// Traditional characters; the script wins over the region.
+func traditionalTag(lang string) bool {
+	parts := strings.FieldsFunc(strings.ToLower(lang), func(r rune) bool { return r == '-' || r == '_' })
+	if len(parts) == 0 || parts[0] != "zh" {
+		return false
+	}
+	for _, p := range parts[1:] {
+		switch p {
+		case "hant":
+			return true
+		case "hans":
+			return false
+		}
+	}
+	for _, p := range parts[1:] {
+		if p == "tw" || p == "hk" || p == "mo" {
+			return true
+		}
+	}
+	return false
+}
+
+func buildFontTableXML(eastAsia string) []byte {
+	cjk := cjkFontFor(eastAsia)
 	var buf bytes.Buffer
 	buf.WriteString(xmlHeader)
 	fmt.Fprintf(&buf, `<w:fonts xmlns:w="%s">`, nsW)
 	buf.WriteString(`<w:font w:name="Calibri"><w:charset w:val="00"/><w:family w:val="swiss"/><w:pitch w:val="variable"/></w:font>`)
-	buf.WriteString(`<w:font w:name="PingFang SC"><w:altName w:val="Microsoft YaHei"/><w:charset w:val="86"/><w:family w:val="auto"/><w:pitch w:val="variable"/></w:font>`)
-	buf.WriteString(`<w:font w:name="Microsoft YaHei"><w:charset w:val="86"/><w:family w:val="auto"/><w:pitch w:val="variable"/></w:font>`)
+	fmt.Fprintf(&buf, `<w:font w:name="%s"><w:altName w:val="%s"/><w:charset w:val="%s"/><w:family w:val="auto"/><w:pitch w:val="variable"/></w:font>`, cjk.name, cjk.alt, cjk.charset)
+	fmt.Fprintf(&buf, `<w:font w:name="%s"><w:charset w:val="%s"/><w:family w:val="auto"/><w:pitch w:val="variable"/></w:font>`, cjk.alt, cjk.charset)
 	buf.WriteString(`<w:font w:name="Menlo"><w:altName w:val="Consolas"/><w:charset w:val="00"/><w:family w:val="modern"/><w:pitch w:val="fixed"/></w:font>`)
 	buf.WriteString(`<w:font w:name="Consolas"><w:charset w:val="00"/><w:family w:val="modern"/><w:pitch w:val="fixed"/></w:font>`)
 	buf.WriteString(`<w:font w:name="Cambria Math"><w:charset w:val="00"/><w:family w:val="roman"/><w:pitch w:val="variable"/></w:font>`)
@@ -347,7 +391,7 @@ func (nt *numberingTable) bytes(pal Palette) []byte {
 		fmt.Fprintf(&buf, `<w:lvlText w:val="%s"/>`, bullets[lvl%3])
 		buf.WriteString(`<w:lvlJc w:val="left"/>`)
 		fmt.Fprintf(&buf, `<w:pPr><w:ind w:left="%d" w:hanging="360"/></w:pPr>`, left)
-		fmt.Fprintf(&buf, `<w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:eastAsia="PingFang SC" w:hint="default"/><w:color w:val="%s"/></w:rPr>`, accentHex)
+		fmt.Fprintf(&buf, `<w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:hint="default"/><w:color w:val="%s"/></w:rPr>`, accentHex)
 		buf.WriteString(`</w:lvl>`)
 	}
 	buf.WriteString(`</w:abstractNum>`)

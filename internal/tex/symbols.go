@@ -37,6 +37,7 @@ func init() {
 	}
 	for name, s := range map[string]string{
 		"leq": "≤", "le": "≤", "geq": "≥", "ge": "≥", "leqslant": "⩽", "geqslant": "⩾",
+		"preceq": "⪯", "succeq": "⪰",
 		"neq": "≠", "ne": "≠", "approx": "≈", "equiv": "≡", "sim": "∼",
 		"simeq": "≃", "cong": "≅", "propto": "∝", "ll": "≪", "gg": "≫", "to": "→", "rightarrow": "→", "leftarrow": "←",
 		"gets": "←", "Rightarrow": "⇒", "Leftarrow": "⇐", "leftrightarrow": "↔", "Leftrightarrow": "⇔", "iff": "⟺",
@@ -52,6 +53,7 @@ func init() {
 		"nvdash": "⊬", "nvDash": "⊭", "nVdash": "⊮",
 		"in": "∈", "notin": "∉", "ni": "∋", "subset": "⊂", "subseteq": "⊆", "supset": "⊃", "supseteq": "⊇",
 		"perp": "⊥", "parallel": "∥", "mid": "∣", "vdash": "⊢", "models": "⊨",
+		"because": "∵", "therefore": "∴",
 	} {
 		symbols[name] = symbol{"rel", s, false}
 	}
@@ -130,6 +132,7 @@ var blackboard = map[rune]rune{
 }
 
 var calligraphic = map[rune]rune{
-	'A': '𝒜', 'B': 'ℬ', 'C': '𝒞', 'D': '𝒟', 'E': 'ℰ', 'F': 'ℱ', 'G': '𝒢', 'H': 'ℋ', 'L': 'ℒ', 'M': 'ℳ',
-	'N': '𝒩', 'O': '𝒪', 'P': '𝒫', 'R': 'ℛ', 'S': '𝒮', 'T': '𝒯',
+	'A': '𝒜', 'B': 'ℬ', 'C': '𝒞', 'D': '𝒟', 'E': 'ℰ', 'F': 'ℱ', 'G': '𝒢', 'H': 'ℋ', 'I': 'ℐ',
+	'J': '𝒥', 'K': '𝒦', 'L': 'ℒ', 'M': 'ℳ', 'N': '𝒩', 'O': '𝒪', 'P': '𝒫', 'Q': '𝒬', 'R': 'ℛ',
+	'S': '𝒮', 'T': '𝒯', 'U': '𝒰', 'V': '𝒱', 'W': '𝒲', 'X': '𝒳', 'Y': '𝒴', 'Z': '𝒵',
 }

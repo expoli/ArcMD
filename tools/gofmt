@@ -1,0 +1,22 @@
+#!/bin/sh
+set -eu
+
+# The go command can switch toolchains, but a standalone gofmt on PATH cannot.
+module=$(dirname "$0")/../go.mod
+version=$(awk '$1 == "go" { sub(/\r$/, "", $2); print $2; exit }' "$module")
+: "${version:?missing go directive in go.mod}"
+# An editor may export the GOROOT of a different SDK.
+goroot=$(GOROOT= GOTOOLCHAIN="go$version" go env GOROOT)
+
+if [ "${1:-}" = "--check" ]; then
+    shift
+    unformatted=$("$goroot/bin/gofmt" -l -- "$@")
+    if [ -n "$unformatted" ]; then
+        printf '%s\n' "$unformatted" >&2
+        echo 'Run ./tools/gofmt -w <files> and stage the formatting changes.' >&2
+        exit 1
+    fi
+    exit 0
+fi
+
+exec "$goroot/bin/gofmt" "$@"

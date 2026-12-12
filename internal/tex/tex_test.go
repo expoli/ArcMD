@@ -105,10 +105,76 @@ func TestPrimeShorthand(t *testing.T) {
 	}
 }
 
-func TestSlantedInequalities(t *testing.T) {
+func TestRomanDeclarationScope(t *testing.T) {
+	for _, tc := range []struct{ src, upright, italic string }{
+		{`\rm a \\ b`, "ab", ""},
+		{`\left(\rm a \\ b\right)c`, "ab", "c"},
+		{`\substack{\rm a \\ b}c`, "a", "bc"},
+		{`x^{a,\rm rel}y`, "rel", "xay"},
+		{`{\rm A_i{b}\mathit{z}\frac c d}w`, "Aibcd", "zw"},
+		{`{\rm\sqrt[n]{x}\xrightarrow[k]{m}}t`, "nxkm", "t"},
+		{`\begin{matrix}\rm a & b \\ c & \rm d\end{matrix}e`, "ad", "bce"},
+	} {
+		t.Run(tc.src, func(t *testing.T) {
+			for _, render := range []func(string, float32, Measure) (Box, error){LayoutInline, Layout} {
+				b, err := render(tc.src, 20, fixed)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var seen strings.Builder
+				for _, op := range b.Ops {
+					if op.Error {
+						t.Fatalf("unexpected error marker %q", op.Text)
+					}
+					if op.Kind != "text" || !strings.Contains(tc.upright+tc.italic, op.Text) {
+						continue
+					}
+					seen.WriteString(op.Text)
+					if want := strings.Contains(tc.italic, op.Text); op.Italic != want {
+						t.Errorf("%q italic = %v, want %v", op.Text, op.Italic, want)
+					}
+				}
+				for _, r := range tc.upright + tc.italic {
+					if !strings.ContainsRune(seen.String(), r) {
+						t.Errorf("missing letter %c", r)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestCalligraphicCapitals(t *testing.T) {
+	const latin = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	const script = "𝒜ℬ𝒞𝒟ℰℱ𝒢ℋℐ𝒥𝒦ℒℳ𝒩𝒪𝒫𝒬ℛ𝒮𝒯𝒰𝒱𝒲𝒳𝒴𝒵"
+	for i, glyph := range []rune(script) {
+		letter := string(latin[i])
+		for _, src := range []string{`\mathcal ` + letter + "+" + letter, `\mathcal{` + letter + "}+" + letter} {
+			for _, render := range []func(string, float32, Measure) (Box, error){LayoutInline, Layout} {
+				b, err := render(src, 20, fixed)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got, want := strings.Join(texts(b), ""), string(glyph)+"+"+letter; got != want {
+					t.Errorf("%s produced %q, want %q", src, got, want)
+				}
+			}
+		}
+	}
+	_, dom := mustOMML(t, `\mathcal{`+latin+"}", false)
+	if got := dom.allText(); got != script {
+		t.Errorf("calligraphic alphabet in Office Math = %q, want %q", got, script)
+	}
+}
+
+func TestRelationSymbols(t *testing.T) {
 	for _, tc := range []struct{ command, glyph string }{
 		{`\leqslant`, "⩽"},
 		{`\geqslant`, "⩾"},
+		{`\preceq`, "⪯"},
+		{`\succeq`, "⪰"},
+		{`\because`, "∵"},
+		{`\therefore`, "∴"},
 	} {
 		t.Run(tc.command, func(t *testing.T) {
 			relation := layout(t, "a=b")

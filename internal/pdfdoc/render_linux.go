@@ -40,6 +40,7 @@ var (
 	popplerDocGetPage             func(doc uintptr, index int32) uintptr
 	popplerPageGetSize            func(page uintptr, w, h *float64)
 	popplerPageRender             func(page uintptr, cr uintptr)
+	popplerPageGetTextForArea     func(page uintptr, area *[4]float64) uintptr
 	popplerPageGetText            func(page uintptr) uintptr
 	cairoImageSurfaceCreateForBuf func(data *byte, format int32, w, h, stride int32) uintptr
 	cairoSurfaceDestroy           func(surf uintptr)
@@ -96,6 +97,9 @@ func initLinuxPDF() {
 		purego.RegisterLibFunc(&popplerPageGetSize, libPoppler, "poppler_page_get_size")
 		purego.RegisterLibFunc(&popplerPageRender, libPoppler, "poppler_page_render")
 		purego.RegisterLibFunc(&popplerPageGetText, libPoppler, "poppler_page_get_text")
+		if fn, err := purego.Dlsym(libPoppler, "poppler_page_get_text_for_area"); err == nil {
+			purego.RegisterFunc(&popplerPageGetTextForArea, fn)
+		}
 
 		purego.RegisterLibFunc(&cairoImageSurfaceCreateForBuf, libCairo, "cairo_image_surface_create_for_data")
 		purego.RegisterLibFunc(&cairoSurfaceDestroy, libCairo, "cairo_surface_destroy")
@@ -301,6 +305,18 @@ func (l *linuxPDF) RenderPage(page int, widthPx, heightPx int, extraRotate int) 
 }
 
 func (l *linuxPDF) PageText(page int) (string, bool) {
+	return l.selectedText(page, nil)
+}
+
+func (l *linuxPDF) textInRect(page int, area NormRect) string {
+	if popplerPageGetTextForArea == nil {
+		return ""
+	}
+	text, _ := l.selectedText(page, &area)
+	return text
+}
+
+func (l *linuxPDF) selectedText(page int, area *NormRect) (string, bool) {
 	if page < 0 || page >= l.cnt {
 		return "", false
 	}
@@ -314,7 +330,15 @@ func (l *linuxPDF) PageText(page int) (string, bool) {
 		return "", false
 	}
 	defer gObjectUnref(pg)
-	cstr := popplerPageGetText(pg)
+	var cstr uintptr
+	if area == nil {
+		cstr = popplerPageGetText(pg)
+	} else {
+		var w, h float64
+		popplerPageGetSize(pg, &w, &h)
+		rect := [4]float64{area.X * w, area.Y * h, (area.X + area.W) * w, (area.Y + area.H) * h}
+		cstr = popplerPageGetTextForArea(pg, &rect)
+	}
 	if cstr == 0 {
 		return "", false
 	}

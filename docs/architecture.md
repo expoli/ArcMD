@@ -110,14 +110,15 @@ spans and cell backgrounds) and multi-column layouts (`<div class="arcmd-columns
 round-trip losslessly through `internal/editor/markdown.go` while degrading
 cleanly in other Markdown readers. Unmodified top-level blocks retain their
 original author Markdown bytes via `ImportSource` chunk matching. Legacy
-`.arcmd` JSON files (format `"arcmd"`, version `12` with v1–v11 migration and
+`.arcmd` JSON files (format `"arcmd"`, version `13` with v1–v12 migration and
 stable block IDs) remain supported in place for backwards compatibility.
 `internal/document` contains
 the model, validation, cloning, structural editing and one shared undo history.
 It uses the standard library and can be tested without the UI toolkit.
 
 Text blocks contain runs with bold, italic, underline, strike, code, keycap (`kbd`) and link
-attributes. Tables contain rows and cells. Column groups contain column
+attributes. A blockquote containing a list keeps its editable child blocks.
+Tables contain rows and cells. Column groups contain column
 containers and their child blocks. UTF-16 ranges form the native text-service
 view of the tree. A transaction changes the model and selection atomically.
 Nested operations form one undo step. IDs survive ordinary edits and history,
@@ -203,7 +204,10 @@ source panel and a separate live preview with reserved space below. Complete
 `$$` or `\[...\]` clipboard formulas import as math, and a copied math block
 retains its type. Typing `$$` then Enter opens a math block; Enter on a closing
 `$$` line returns to a paragraph. Inline `$...$` formulas use the same fonts in
-text style. A retained layout wrapper maps model UTF-16 ranges to native object
+text style. Both forms support the group-scoped `\rm` declaration for upright
+Latin letters, the ordering relations `\preceq` and `\succeq`, and all 26
+Latin capitals in `\mathcal` (for example, `\mathcal I` and `\mathcal{XYZ}`).
+A retained layout wrapper maps model UTF-16 ranges to native object
 positions for selection, caret placement, search and print output. Clicking a
 formula reveals source until the caret leaves. Escaped dollars retain a literal
 mark. This is native

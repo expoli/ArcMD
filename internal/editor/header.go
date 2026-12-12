@@ -66,7 +66,7 @@ func (e *Editor) layoutHeader(o Options) float32 {
 	h := &e.header
 	h.iconRect, h.coverRect, h.coverImage, h.coverRes = ui.Rect{}, ui.Rect{}, nil, ImageResource{}
 	if e.noteSectionChild {
-		return 8
+		return sectionInsetY
 	}
 	y := float32(pageTop)
 	if cover := e.Doc.Cover; cover != "" {

@@ -298,6 +298,9 @@ func (c *ChatCompletions) Complete(ctx context.Context, req Request, onDelta fun
 }
 
 func (c *ChatCompletions) postStream(ctx context.Context, endpoint string, body any, onDelta func(Delta), read func(context.Context, io.Reader, func(Delta)) (Response, error)) (Response, error) {
+	if onDelta == nil {
+		onDelta = func(Delta) {}
+	}
 	payload, err := json.Marshal(body)
 	if err != nil {
 		return Response{}, err
@@ -515,7 +518,7 @@ func readChatStream(ctx context.Context, r io.Reader, onDelta func(Delta)) (Resp
 			if d.Content != "" {
 				content.WriteString(d.Content)
 			}
-			if d.Content != "" || reason != "" {
+			if onDelta != nil && (d.Content != "" || reason != "") {
 				onDelta(Delta{Text: d.Content, Reasoning: reason})
 			}
 			for _, tc := range d.ToolCalls {

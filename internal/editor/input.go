@@ -285,6 +285,12 @@ func (e *Editor) input(ev canvasinput.Event, read func() string, write func(stri
 			e.pendingToggleID = ""
 			if e.Anchor == e.Caret {
 				e.toggleFold(id)
+				return true
+			}
+		}
+		if e.Anchor == e.Caret && e.onCommentClick != nil {
+			if id := e.commentAtPoint(ev.X, ev.Y); id != "" {
+				e.onCommentClick(id)
 			}
 		}
 		return true

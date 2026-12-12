@@ -151,20 +151,35 @@ func TestDropImportOnWindowEmptyState(t *testing.T) {
 	if a.doc != nil {
 		t.Fatalf("expected empty state with no open doc, got %+v", a.doc)
 	}
-	srcDir := t.TempDir()
-	mdPath := writeExternalFile(t, srcDir, "Imported.md", []byte("# Imported\n\nBody\n"))
+	srcDir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mdPath := writeExternalFile(t, srcDir, "ExternalDrop.md", []byte("# External\n\nBody\n"))
 
-	// Drop onto the main content area (right half of window).
+	// Dropping an external .md onto the window opens it in-place in External Space without copying.
 	if !tt.DropFiles(ui.Point{X: 600, Y: 320}, mdPath) {
 		t.Fatal("window empty state did not accept dropped md")
 	}
 	tt.Frame()
 
-	if a.doc == nil || a.doc.rel != "Imported.md" {
-		t.Fatalf("expected Imported.md to open from empty state drop, got %+v", a.doc)
+	if a.doc == nil || !a.doc.space.IsExternal() || a.doc.fullPath() != mdPath {
+		t.Fatalf("expected ExternalDrop.md to open in-place in external space, got %+v", a.doc)
 	}
-	if text, err := vault.Read(sp.Root, "Imported.md"); err != nil || !strings.Contains(text, "Body") {
-		t.Fatalf("imported content = %q, err = %v", text, err)
+	if _, err := os.Stat(filepath.Join(sp.Root, "ExternalDrop.md")); !os.IsNotExist(err) {
+		t.Fatalf("external .md should not be copied into folder space: err=%v", err)
+	}
+
+	// Switch back to the empty folder space and verify non-.md drops (such as PDF) still import.
+	a.switchSpace(sp.ID)
+	settle(tt)
+	pdfPath := writeExternalFile(t, srcDir, "WindowPDF.pdf", buildRichSamplePDF(t))
+	if !tt.DropFiles(ui.Point{X: 600, Y: 320}, pdfPath) {
+		t.Fatal("window empty state did not accept dropped pdf")
+	}
+	tt.Frame()
+	if a.doc == nil || a.doc.space != sp || a.doc.rel != "WindowPDF.pdf" {
+		t.Fatalf("expected WindowPDF.pdf to import into folder space, got %+v", a.doc)
 	}
 }
 
@@ -228,18 +243,126 @@ func TestDropImportRejectsNonMDAndNonPDF(t *testing.T) {
 func TestDropMarkdownOntoOpenEditorImportsDocument(t *testing.T) {
 	a, tt := dropApp(t)
 	sp := a.state.ActiveSpace()
-	srcDir := t.TempDir()
+	srcDir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	mdPath := writeExternalFile(t, srcDir, "Chapter.md", []byte("# Chapter 1\n\nHello\n"))
 
 	dropAt(t, a, tt, "beta", mdPath)
-	if _, err := os.Stat(filepath.Join(sp.Root, "Chapter.md")); err != nil {
-		t.Fatalf("expected Chapter.md to be imported into space: %v", err)
+	if _, err := os.Stat(filepath.Join(sp.Root, "Chapter.md")); !os.IsNotExist(err) {
+		t.Fatalf("expected Chapter.md to open in-place rather than copy into space: err=%v", err)
 	}
-	if a.doc == nil || a.doc.rel != "Chapter.md" {
-		t.Fatalf("expected Chapter.md to open, got %+v", a.doc)
+	if a.doc == nil || !a.doc.space.IsExternal() || a.doc.fullPath() != mdPath {
+		t.Fatalf("expected Chapter.md to open in external space at %q, got %+v", mdPath, a.doc)
 	}
 	if !slices.Contains(blockList(a), "Hello") {
-		t.Fatalf("expected imported markdown blocks, got %q", blockList(a))
+		t.Fatalf("expected opened markdown blocks, got %q", blockList(a))
+	}
+}
+
+func TestDropExternalRepoMarkdownPreservesRelativeImagesAndLinks(t *testing.T) {
+	a, tt := dropApp(t)
+	sp := a.state.ActiveSpace()
+
+	repo, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{filepath.Join(repo, "docs", "imgs"), filepath.Join(repo, "docs", "architecture")} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, pngBytes := pngFile(t, "sample.png")
+	if err := os.WriteFile(filepath.Join(repo, "docs", "imgs", "banner.png"), pngBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "docs", "imgs", "dashboard.png"), pngBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	archPath := filepath.Join(repo, "docs", "architecture", "project-architecture.md")
+	if err := os.WriteFile(archPath, []byte("# Architecture\n\nSystem design\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	notesPath := filepath.Join(repo, "docs", "my notes.md")
+	if err := os.WriteFile(notesPath, []byte("# Notes\n\nDecoded link target\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	readmeContent := strings.Join([]string{
+		"# Demo Repo",
+		"",
+		`<img src="docs/imgs/banner.png" alt="Banner" />`,
+		"",
+		`![Dashboard](./docs/imgs/dashboard.png)`,
+		"",
+		`![WinSlash](docs\imgs\banner.png)`,
+		"",
+		`[Arch](docs/architecture/project-architecture.md)`,
+		`[WinArch](docs\architecture\project-architecture.md)`,
+		`[Notes](docs/my%20notes.md)`,
+		`[Missing](docs/not-found.md)`,
+	}, "\n")
+	readmePath := writeExternalFile(t, repo, "README.md", []byte(readmeContent))
+
+	dropAt(t, a, tt, "beta", readmePath)
+	if a.doc == nil || !a.doc.space.IsExternal() || a.doc.fullPath() != readmePath {
+		t.Fatalf("expected README.md to open in-place in external space, got %+v", a.doc)
+	}
+	if _, err := os.Stat(filepath.Join(sp.Root, "README.md")); !os.IsNotExist(err) {
+		t.Fatalf("README.md should not be copied into folder space: err=%v", err)
+	}
+	for _, ref := range []string{"docs/imgs/banner.png", "./docs/imgs/dashboard.png", `docs\imgs\banner.png`} {
+		if res := a.imageResourceFor(a.doc, ref); !res.HasVisual() {
+			t.Fatalf("relative image %q failed to load in-place (problem=%v)", ref, res.Problem)
+		}
+	}
+
+	// Missing relative link notifies instead of silently failing or saying unsupported file type.
+	a.notices = nil
+	a.followLink("docs/not-found.md")
+	if len(a.notices) == 0 || !strings.Contains(a.notices[len(a.notices)-1], "找不到链接目标") {
+		t.Fatalf("expected missing link notice, got %v", a.notices)
+	}
+	if a.doc.fullPath() != readmePath {
+		t.Fatalf("missing link changed active doc to %q", a.doc.fullPath())
+	}
+
+	// Follow forward-slash, Windows backslash, and percent-encoded relative links in-place.
+	for _, target := range []struct {
+		link string
+		want string
+	}{
+		{"docs/architecture/project-architecture.md", archPath},
+		{`docs\architecture\project-architecture.md`, archPath},
+		{"docs/my%20notes.md", notesPath},
+	} {
+		a.openSystemFile(readmePath)
+		a.followLink(target.link)
+		settle(tt)
+		if !a.doc.space.IsExternal() || a.doc.fullPath() != target.want {
+			t.Fatalf("followLink(%q) opened %q in %v, want %q", target.link, a.doc.fullPath(), a.doc.space.ID, target.want)
+		}
+	}
+}
+
+func TestDropInSpaceMarkdownDoesNotJumpToExternalSpace(t *testing.T) {
+	a, tt := dropApp(t)
+	sp := a.state.ActiveSpace()
+	inSpacePath := writeExternalFile(t, sp.Root, "InSpace.md", []byte("# Inside\n\nAlready here\n"))
+	a.refreshTree()
+	settle(tt)
+
+	// Drop onto window edge/frame (outside writing surface) so frame.OnFileDrop handles it.
+	if !tt.DropFiles(ui.Point{X: 300, Y: 18}, inSpacePath) {
+		t.Fatal("window did not accept in-space file drop")
+	}
+	tt.Frame()
+	if a.doc == nil || a.doc.space != sp || a.doc.rel != "InSpace.md" {
+		t.Fatalf("in-space drop left expected space/doc: %+v", a.doc)
+	}
+	if ext := a.state.Get(space.ExternalID); ext != nil && len(ext.ExternalFiles) > 0 {
+		t.Fatalf("in-space file leaked into external space: %+v", ext.ExternalFiles)
 	}
 }
 
@@ -504,7 +627,7 @@ func TestFileDropOverlayAnimations(t *testing.T) {
 	tt.Frame()
 	tt.Advance(100 * time.Millisecond)
 	tt.Frame()
-	if !tt.HasText("松手导入到「工作」") || !tt.HasText("支持文件夹、Markdown (.md)、PDF、HTML 和 EPUB") {
+	if !tt.HasText("松手打开或导入到「工作」") || !tt.HasText("外部 .md 原位打开，文件夹与其它文档导入") {
 		t.Fatalf("expected window drop card texts, got %q", tt.Texts())
 	}
 
@@ -576,5 +699,85 @@ func TestSnapshotFileDrop(t *testing.T) {
 			tt.Frame()
 			savePNG(t, filepath.Join(dir, tc.name), tt)
 		})
+	}
+}
+
+func TestMixedWindowDropWaitsForSaveDecision(t *testing.T) {
+	for _, choice := range []string{"保存", "不保存"} {
+		t.Run(choice, func(t *testing.T) {
+			a, tt := dropApp(t)
+			doc, sp := a.doc, a.state.ActiveSpace()
+			prev, err := os.ReadFile(doc.fullPath())
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.prefs.NoAutosave = true
+			doc.ed.ReplaceText(nil, "pending edit")
+			tt.Frame()
+			dir := t.TempDir()
+			first := writeExternalFile(t, dir, "First.md", []byte("first"))
+			second := writeExternalFile(t, dir, "Second.md", []byte("second"))
+			pdf := writeExternalFile(t, dir, "Paper.pdf", buildRichSamplePDF(t))
+			drop := func() {
+				t.Helper()
+				if !tt.DropFiles(ui.Point{X: 300, Y: 18}, first, pdf, second) {
+					t.Fatal("window did not receive drop")
+				}
+				tt.Frame()
+				if !a.unsaved.open || a.doc != doc || !doc.dirty() {
+					t.Fatal("drop bypassed the save decision")
+				}
+				if ext := a.state.Get(space.ExternalID); ext != nil && len(ext.ExternalFiles) > 0 {
+					t.Fatal("external files registered before the decision")
+				}
+				if _, err := os.Stat(filepath.Join(sp.Root, "Paper.pdf")); !os.IsNotExist(err) {
+					t.Fatal("imported a file before the decision")
+				}
+				if got, err := os.ReadFile(doc.fullPath()); err != nil || string(got) != string(prev) {
+					t.Fatal("drop wrote the pending edit before the decision")
+				}
+			}
+			drop()
+			if err := tt.Click("取消"); err != nil {
+				t.Fatal(err)
+			}
+			settle(tt)
+			drop()
+			if err := tt.Click(choice); err != nil {
+				t.Fatal(err)
+			}
+			settle(tt)
+			ext := a.state.Get(space.ExternalID)
+			if ext == nil || len(ext.ExternalFiles) != 2 || a.doc.space != ext || a.doc.rel != "First.md" {
+				t.Fatal("the batch did not open the first document and register both Markdown files")
+			}
+			if _, err := os.Stat(filepath.Join(sp.Root, "Paper.pdf")); err != nil {
+				t.Fatal(err)
+			}
+			got, err := os.ReadFile(doc.fullPath())
+			if err != nil || strings.Contains(string(got), "pending edit") != (choice == "保存") {
+				t.Fatal("disk content does not match the user's decision")
+			}
+			for _, visit := range a.history {
+				if visit.rel == "Paper.pdf" || visit.rel == "Second.md" {
+					t.Fatal("batch navigated through intermediate documents")
+				}
+			}
+		})
+	}
+}
+
+func TestEditorDropKeepsPictureAndOpensMarkdown(t *testing.T) {
+	a, tt := dropApp(t)
+	sp := a.state.ActiveSpace()
+	picture, _ := pngFile(t, "plot.png")
+	file := writeExternalFile(t, t.TempDir(), "Lab.md", []byte("notes"))
+	dropAt(t, a, tt, "beta", picture, file)
+	if a.doc == nil || !a.doc.space.IsExternal() || a.doc.rel != "Lab.md" {
+		t.Fatal("the Markdown file in a mixed drop did not open")
+	}
+	raw, err := vault.Read(sp.Root, "Drop.arcmd")
+	if err != nil || !strings.Contains(raw, "plot.png") {
+		t.Fatal("the picture was not inserted in the original document")
 	}
 }

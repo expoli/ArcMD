@@ -85,6 +85,16 @@ var aggregatedToolOps = map[string]map[string]string{
 		"template_read":   "template.read",
 		"export":          "export.doc",
 	},
+	"doc_comments": {
+		"list":    "doc.comments.list",
+		"read":    "doc.comments.read",
+		"create":  "doc.comments.create",
+		"reply":   "doc.comments.reply",
+		"edit":    "doc.comments.edit",
+		"resolve": "doc.comments.resolve",
+		"reopen":  "doc.comments.reopen",
+		"delete":  "doc.comments.delete",
+	},
 }
 
 // Tools returns the full list of MCP tools exposed by ArcMD.
@@ -325,6 +335,32 @@ func Tools() []Tool {
 			}, "op"),
 		},
 		{
+			Name:        "doc_comments",
+			Description: "List, read, create, reply, edit, resolve/reopen (single or batch), or delete Notion-style inline comments on ArcMD documents (live-syncing open editors via sidecar storage).",
+			InputSchema: objSchema(map[string]any{
+				"op":             enumProp("Comment operation.", "list", "read", "create", "reply", "edit", "resolve", "reopen", "delete"),
+				"space":          strProp("Space name or ID (defaults to the active Space)."),
+				"path":           strProp("Document relative path or title (optional for op='list' to query across the entire Space; defaults to active doc when omitted for single-doc ops)."),
+				"threadId":       strProp("Comment thread ID (required for read, reply, edit, delete)."),
+				"threadIds":      map[string]any{"type": "array", "description": "Array of thread IDs for batch resolve/reopen.", "items": map[string]any{"type": "string"}},
+				"replyId":        strProp("Optional reply ID when op='edit' or op='delete' targets a single reply instead of the thread."),
+				"body":           strProp("Comment or reply text body (required for create, reply, edit)."),
+				"author":         strProp("Optional author display name (defaults to 'agent' for MCP writes)."),
+				"quote":          strProp("Exact model text span to anchor on when op='create'."),
+				"line":           intProp("Optional 1-based leaf block line number to disambiguate quote when op='create'."),
+				"blockId":        strProp("Optional block ID to disambiguate quote when op='create'."),
+				"prefix":         strProp("Optional preceding context text to disambiguate quote when op='create'."),
+				"suffix":         strProp("Optional following context text to disambiguate quote when op='create'."),
+				"occurrence":     intProp("Optional 1-based match index when quote repeats."),
+				"status":         enumProp("Filter by thread status for op='list'.", "all", "open", "resolved"),
+				"anchorStatus":   enumProp("Filter by anchor status for op='list'.", "all", "attached", "ambiguous", "missing", "deleted"),
+				"limit":          intProp("Max items to return when op='list' (default 50, max 200)."),
+				"offset":         intProp("Pagination offset when op='list'."),
+				"expectedRev":    intProp("Optional expected commentsRevision for optimistic concurrency check."),
+				"idempotencyKey": strProp("Optional client idempotency key for create/reply."),
+			}, "op"),
+		},
+		{
 			Name:        "whiteboard_write",
 			Description: "Create or update an amphibious hand-drawn Excalidraw whiteboard (.excalidraw.svg) from a Mermaid diagram or declarative shape/arrow JSON elements, and optionally embed it inline in a Markdown document.",
 			InputSchema: objSchema(map[string]any{
@@ -437,7 +473,7 @@ type rpcError struct {
 // and Content-Length header framing.
 func Serve(ctx context.Context, in io.Reader, out io.Writer, version string, caller ToolCaller) error {
 	if version == "" {
-		version = "0.8.3"
+		version = "0.8.4"
 	}
 	br := bufio.NewReaderSize(in, 64*1024)
 	var writeMu sync.Mutex

@@ -377,6 +377,7 @@ func (job *docxExport) buildDOCXOptions() docx.Options {
 		Now:             job.now,
 		Palette:         job.palette,
 		ShowPageNumbers: true,
+		EastAsiaLang:    docxEastAsiaLang(),
 		Cancelled:       func() bool { return job.cancelled.Load() },
 		MathOMML:        tex.ToOMML,
 		RenderMathPNG: func(src string, display bool) (*docx.RenderedMedia, error) {

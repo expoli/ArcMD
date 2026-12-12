@@ -450,6 +450,7 @@ func (a *App) splitDivider(s *splitGroup, index int, rect func() ui.Rect, sizes 
 // This is a view operation; the document's file and sidebar position stay put.
 func (a *App) splitDropTarget(target ui.Element) { a.splitDropTargetFor(target, -1) }
 func (a *App) splitDropTargetFor(target ui.Element, index int) {
+	a.trackDragCard(target)
 	c := ui.Current()
 	apply := func(d dragged, at ui.Point, ok bool) {
 		var docRels []string

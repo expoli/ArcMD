@@ -392,10 +392,10 @@ func TestBookmarkHoverToAdd(t *testing.T) {
 	if !ok {
 		t.Fatal("hovering a block shows no hollow mark")
 	}
-	tt.MoveTo(ui.Point{X: mark.X + mark.W/2, Y: mark.Y + mark.H/2})
-	tt.Frame()
-	tt.ClickAt(ui.Point{X: mark.X + mark.W/2, Y: mark.Y + mark.H/2})
-	tt.Frame()
+	tt.MoveTo(mark.Center())
+	// A native pointer press and release can arrive in separate frames.
+	tt.PressButton(mark.Center(), 0, 1)
+	tt.ReleaseButton(mark.Center(), 0)
 	if a.state.BookmarkIndex(a.doc.space.ID, "Hover.arcmd", ids[2]) < 0 {
 		t.Fatalf("the hollow mark added no bookmark: %+v", a.state.Bookmarks)
 	}
@@ -412,9 +412,108 @@ func TestBookmarkHoverToAdd(t *testing.T) {
 	if !ok {
 		t.Fatal("a read-only page shows no mark")
 	}
-	tt.ClickAt(ui.Point{X: solid.X + solid.W/2, Y: solid.Y + solid.H/2})
-	tt.Frame()
+	tt.PressButton(solid.Center(), 0, 1)
+	tt.ReleaseButton(solid.Center(), 0)
 	if len(a.state.Bookmarks) != 0 {
 		t.Fatalf("a read-only page kept the bookmark: %+v", a.state.Bookmarks)
 	}
+}
+
+func TestQuotedListKeepsIndividualBookmarks(t *testing.T) {
+	a, tt := newTestApp(t)
+	tt.Frame()
+	const name = "Quoted.md"
+	if err := vault.Write(root(a), name, "# Plan\n\n> Options\n> 1. First\n> 2. Second\n\nAfter"); err != nil {
+		t.Fatal(err)
+	}
+	// Older Markdown imports exposed each item as a top-level block. A
+	// fresh import resolves those saved bookmarks by their individual excerpts.
+	for i, excerpt := range []string{"First", "Second"} {
+		a.state.AddBookmark(space.Bookmark{Space: a.doc.space.ID, Path: name,
+			Block: "old-" + excerpt, Excerpt: excerpt, Created: time.Unix(int64(i+1), 0)})
+	}
+	a.refreshTree()
+	a.open(name)
+	tt.Advance(350 * time.Millisecond)
+	quote := a.doc.ed.Doc.Blocks[1]
+	first, second := quote.Children[1], quote.Children[2]
+	for _, b := range quote.Children[1:] {
+		if _, found := a.marksOf(a.doc)[b.ID]; !found {
+			t.Fatalf("saved bookmark for %q did not reattach", b.Text())
+		}
+		if _, ok := tt.Find("跳到书签 " + b.Text()); !ok {
+			t.Fatalf("the outline has no bookmark for %q", b.Text())
+		}
+	}
+	title := a.doc.ed.Doc.Blocks[0]
+	a.doc.ed.Engine.ToggleFold(title.ID)
+	tt.Frame()
+	if a.doc.ed.Engine.HiddenBlocks()[first.ID] != title.ID {
+		t.Fatal("folding the heading did not hide its quoted items")
+	}
+	if err := tt.Click("跳到书签 First"); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.doc.ed.Engine.LeafAt(a.doc.ed.Caret).Block.ID; got != first.ID || a.doc.ed.Engine.IsFolded(title) {
+		t.Fatal("the outline did not reveal the bookmarked item")
+	}
+	a.stepBookmark(1)
+	if got := a.doc.ed.Engine.LeafAt(a.doc.ed.Caret).Block.ID; got != second.ID {
+		t.Fatal("next bookmark did not reach the second quoted item")
+	}
+	a.toggleBookmarkAtCaret()
+	if len(a.state.Bookmarks) != 1 || a.state.Bookmarks[0].Block != first.ID {
+		t.Fatal("toggling one quoted item changed another bookmark")
+	}
+	tt.Frame()
+	surface, ok := tt.Find("文档")
+	if !ok {
+		t.Fatal("no writing surface")
+	}
+	line, _, ok := a.doc.ed.BoundsForRange(ui.TextInputRange{Start: a.doc.ed.Caret, End: a.doc.ed.Caret})
+	if !ok {
+		t.Fatal("no bounds for the second quoted item")
+	}
+	tt.MoveTo(ui.Point{X: surface.X + line.X + 4, Y: surface.Y + line.Y + line.H/2})
+	mark, ok := tt.Find("添加书签")
+	if !ok {
+		t.Fatal("no margin button for the second quoted item")
+	}
+	tt.PressButton(mark.Center(), 0, 1)
+	tt.ReleaseButton(mark.Center(), 0)
+	if a.state.BookmarkIndex(a.doc.space.ID, name, second.ID) < 0 || len(a.state.Bookmarks) != 2 {
+		t.Fatal("the margin button did not restore the second bookmark")
+	}
+}
+
+func TestQuotedListBookmarkSnapshot(t *testing.T) {
+	dir := snapshotDir(t, "set ARCMD_SNAPSHOT to render the bookmarked heading and quoted list")
+	a, tt := newTestApp(t)
+	tt.Resize(1240, 620)
+	const name = "测试方案.md"
+	const md = "# 附录 D：建议测试顺序\n\n> 这个方式需要固件配合，因为上了电池后，会进入休眠，需要增加唤醒方式。\n> 看后续采用哪种测试方案：\n> 1. 软件修改，恢复光感中断，夹具测试时下针短路该孔位。\n> 2. 软件不修改，夹具下针到复位引脚，测试板子取控制复位脚。\n\n## 上线检查入口\n"
+	if err := vault.Write(root(a), name, md); err != nil {
+		t.Fatal(err)
+	}
+	a.refreshTree()
+	a.open(name)
+	tt.Advance(350 * time.Millisecond)
+	surface, ok := tt.Find("文档")
+	if !ok {
+		t.Fatal("no writing surface")
+	}
+	line, _, _ := a.doc.ed.BoundsForRange(ui.TextInputRange{})
+	tt.MoveTo(ui.Point{X: surface.X + line.X + 10, Y: surface.Y + line.Y + line.H/2})
+	mark, ok := tt.Find("添加书签")
+	if !ok {
+		t.Fatal("no bookmark button beside the heading")
+	}
+	tt.PressButton(mark.Center(), 0, 1)
+	tt.ReleaseButton(mark.Center(), 0)
+	if a.state.BookmarkIndex(a.doc.space.ID, name, a.doc.ed.Doc.Blocks[0].ID) < 0 {
+		t.Fatal("the heading was not bookmarked")
+	}
+	tt.MoveTo(ui.Point{})
+	tt.Advance(350 * time.Millisecond)
+	savePNG(t, filepath.Join(dir, "quoted-list-bookmark.png"), tt)
 }

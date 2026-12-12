@@ -42,12 +42,7 @@ jobs:
       - name: Check package version
         run: go run ./tools/ci version
       - name: Check formatting
-        run: |
-          unformatted=$(gofmt -l .)
-          if [[ -n "$unformatted" ]]; then
-            printf '%s\n' "$unformatted"
-            exit 1
-          fi
+        run: ./tools/gofmt --check .
       - name: Vet
         run: go vet ./...
       - name: Test

@@ -90,6 +90,11 @@ type PDFOptions struct {
 	OpenSplit   func(page1Based int)
 	Done        func()
 	RevealFile  func()
+	// Knowledge Card integration callbacks.
+	CreateCardFromCrop func(pngBytes []byte, extractedText string, pageIndex int)
+	RelatedCards       func() []RelatedCardItem
+	OpenRelatedCard    func(item RelatedCardItem)
+	CardGeneration     uint64
 }
 
 // PDFViewer holds immediate-mode UI state and bounded multi-resolution page
@@ -113,7 +118,12 @@ type PDFViewer struct {
 	ExtraRotate int // 0, 90, 180, 270
 
 	SidebarOpen bool
-	SidebarTab  int // 0 = thumbnails, 1 = outline
+	SidebarTab  int // 0 = thumbnails, 1 = outline, 2 = related cards
+
+	CropMode     bool
+	cropDragging bool
+	cropStart    ui.Point
+	cropCurr     ui.Point
 
 	PageInputOpen  bool
 	PageInputText  string
@@ -853,15 +863,15 @@ func PDFView(v *PDFViewer, opts PDFOptions) ui.Element {
 	navigate(0, ui.KeyEnd, last)
 	navigate(ui.Cmd, ui.KeyDown, last)
 	root.Children(func() {
-		ui.DynamicOn(func() [3]int {
+		ui.DynamicOn(func() [4]uint64 {
 			v.observe()
 			if !v.SidebarOpen || opts.Compact {
-				return [3]int{-1}
+				return [4]uint64{^uint64(0)}
 			}
-			return [3]int{v.SidebarTab, v.CurrentPage, v.ExtraRotate}
-		}, func(k [3]int) {
-			if k[0] >= 0 {
-				v.sidebarView(t, pg, invalidate)
+			return [4]uint64{uint64(v.SidebarTab), uint64(v.CurrentPage), uint64(v.ExtraRotate), opts.CardGeneration}
+		}, func(k [4]uint64) {
+			if k[0] != ^uint64(0) {
+				v.sidebarView(t, pg, opts, invalidate)
 			}
 		})
 		stage := ui.Column().Key("pdf-stage").Style(s.Grow(1), s.Height(s.Percent(100)), s.MinWidth(0), s.MinHeight(0))
@@ -869,10 +879,46 @@ func PDFView(v *PDFViewer, opts PDFOptions) ui.Element {
 		stage.Children(func() {
 			scroll := ui.ScrollView().Style(s.Overflow(s.ScrollBoth), s.Grow(1), s.MinWidth(0), s.MinHeight(0)).Key("pdf-scroll").TrackScroll(v.Scroll.Track()).Focusable().FocusRing(false).Role(ui.RoleRegion).Label(i18n.T("PDF 阅读器"))
 			scroll.Children(func() {
-				canvas := ui.Box().Key("pdf-canvas").Style(s.NoShrink(true))
+				canvas := ui.Box().Key("pdf-canvas").Style(s.NoShrink(true), s.Cursor(func() s.CursorShape {
+					v.observe()
+					if v.CropMode {
+						return s.CursorCrosshair
+					}
+					return s.CursorDefault
+				}))
 				canvas.OnPress(func(down bool) {
 					if down && !v.FindOpen && !v.PageInputOpen {
 						scroll.Focus(ui.FocusOptions{PreventScroll: true})
+					}
+				})
+				canvas.OnPointer(func(ev ui.PointerEvent) {
+					if !v.CropMode {
+						return
+					}
+					switch ev.Kind {
+					case ui.PointerPress:
+						if ev.Button == 0 {
+							v.cropDragging = true
+							v.cropStart = ui.Point{X: ev.X, Y: ev.Y}
+							v.cropCurr = v.cropStart
+							canvas.Repaint()
+						}
+					case ui.PointerMove:
+						if v.cropDragging {
+							v.cropCurr = ui.Point{X: ev.X, Y: ev.Y}
+							canvas.Repaint()
+						}
+					case ui.PointerRelease:
+						if v.cropDragging {
+							v.cropCurr = ui.Point{X: ev.X, Y: ev.Y}
+							v.finishPDFCrop(opts)
+							canvas.Repaint()
+						}
+					case ui.PointerCancel:
+						if v.cropDragging {
+							v.cropDragging = false
+							canvas.Repaint()
+						}
 					}
 				})
 				var lastCanvasW, lastCanvasH float32
@@ -967,6 +1013,7 @@ func PDFView(v *PDFViewer, opts PDFOptions) ui.Element {
 					_ = p.Visible()
 					paintY := max(0, scroll.LayoutBounds().Y-canvas.LayoutBounds().Y)
 					v.paintPages(p, bounds, paintY, v.lastViewH, t, pg, invalidate)
+					v.paintCropOverlay(p, bounds, t)
 				})
 			})
 			handleCanvasInput := canvasinput.Handler(func(ev canvasinput.Event) bool {
@@ -984,14 +1031,14 @@ func PDFView(v *PDFViewer, opts PDFOptions) ui.Element {
 				}
 			})
 			type islandKey struct {
-				width, zoom            float32
-				page, rotate           int
-				fit                    PDFFitMode
-				side, two, input, find bool
+				width, zoom                  float32
+				page, rotate                 int
+				fit                          PDFFitMode
+				side, two, input, find, crop bool
 			}
 			ui.DynamicOn(func() islandKey {
 				v.observe()
-				return islandKey{stageSize.Get().Width, v.Zoom, v.CurrentPage, v.ExtraRotate, v.FitMode, v.SidebarOpen, v.TwoPage, v.PageInputOpen, v.FindOpen}
+				return islandKey{stageSize.Get().Width, v.Zoom, v.CurrentPage, v.ExtraRotate, v.FitMode, v.SidebarOpen, v.TwoPage, v.PageInputOpen, v.FindOpen, v.CropMode}
 			}, func(k islandKey) { v.floatingIslandView(t, pg, wb, k.width, opts) })
 		})
 	})
@@ -1144,6 +1191,12 @@ func (v *PDFViewer) handleViewportInput(ev canvasinput.Event, viewH float32, opt
 	shift := ev.Mods&ui.Shift != 0
 	switch ev.Key {
 	case ui.KeyEscape:
+		if v.CropMode {
+			v.CropMode = false
+			v.cropDragging = false
+			v.changed()
+			return true
+		}
 		if v.PageInputOpen {
 			v.PageInputOpen = false
 			v.changed()
@@ -1205,6 +1258,17 @@ func (v *PDFViewer) buildContextMenu(m *PopupMenu, opts PDFOptions) {
 			v.ToggleOutline()
 		})
 	}
+	if !opts.Compact && opts.CreateCardFromCrop != nil {
+		cropLabel := i18n.T("框选创建卡片")
+		if v.CropMode {
+			cropLabel = i18n.T("退出框选模式")
+		}
+		GlassMenuItem(m, iconCrop, cropLabel).OnClick(func() {
+			defer v.changed()
+			v.CropMode = !v.CropMode
+			v.cropDragging = false
+		})
+	}
 	m.Separator()
 	GlassMenuItem(m, iconFit, i18n.T("适应宽度")).OnClick(func() {
 		defer v.changed()
@@ -1248,16 +1312,38 @@ func (v *PDFViewer) buildContextMenu(m *PopupMenu, opts PDFOptions) {
 	}
 }
 
-func (v *PDFViewer) sidebarView(t *ui.Theme, pg Page, invalidate func()) {
+func (v *PDFViewer) sidebarView(t *ui.Theme, pg Page, opts PDFOptions, invalidate func()) {
+	var related []RelatedCardItem
+	if opts.RelatedCards != nil {
+		related = opts.RelatedCards()
+	}
 	rail := ui.Column().Key("pdf-sidebar").Style(s.Width(pdfSidebarW), s.Height(s.Percent(100)), s.NoShrink(true), s.MinHeight(0), s.Background(t.Background), s.BorderColor(pg.TableLine), s.BorderWidth(0, 1, 0, 0))
 	rail.Children(func() {
 		hasOutlines := len(v.outlinesFlat) > 0
-		hdr := ui.Row().Key("pdf-side-hdr").Style(s.Height(40), s.Padding(0, 10, 0, 10), s.Gap(4), s.Align(s.Center), s.BorderColor(pg.TableLine), s.BorderWidth(0, 0, 1, 0))
+		hasCardsTab := opts.RelatedCards != nil
+		hdr := ui.Row().Key("pdf-side-hdr").Style(s.Height(40), s.Padding(0, 8, 0, 8), s.Gap(3), s.Align(s.Center), s.BorderColor(pg.TableLine), s.BorderWidth(0, 0, 1, 0))
 		hdr.Children(func() {
-			if hasOutlines {
-				for idx, name := range []string{i18n.T("缩略图"), i18n.T("目录")} {
-					active := v.SidebarTab == idx
-					tab := ui.ButtonBase().Key(fmt.Sprintf("pdf-tab:%d", idx)).Style(s.Height(26), s.Padding(0, 10, 0, 10), s.Radius(6), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer))
+			if hasOutlines || hasCardsTab {
+				type pdfTab struct {
+					idx  int
+					name string
+				}
+				var tabs []pdfTab
+				tabs = append(tabs, pdfTab{0, i18n.T("缩略图")})
+				if hasOutlines {
+					tabs = append(tabs, pdfTab{1, i18n.T("目录")})
+				}
+				if hasCardsTab {
+					lbl := i18n.T("卡片")
+					if len(related) > 0 {
+						lbl = fmt.Sprintf("%s %d", lbl, len(related))
+					}
+					tabs = append(tabs, pdfTab{2, lbl})
+				}
+				for _, tb := range tabs {
+					tb := tb
+					active := v.SidebarTab == tb.idx
+					tab := ui.ButtonBase().Key(fmt.Sprintf("pdf-tab:%d", tb.idx)).Style(s.Height(26), s.Padding(0, 8, 0, 8), s.Radius(6), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer)).Label(tb.name)
 					if active {
 						tab.Style(s.Background(t.Accent.Alpha(0.14)))
 					} else {
@@ -1270,11 +1356,11 @@ func (v *PDFViewer) sidebarView(t *ui.Theme, pg Page, invalidate func()) {
 						weight = 600
 					}
 					tab.Children(func() {
-						ui.Text(name).Style(s.FontSize(12.5), s.FontWeight(s.Weight(weight)), s.TextColor(fg))
+						ui.Text(tb.name).Style(s.FontSize(12), s.FontWeight(s.Weight(weight)), s.TextColor(fg))
 					})
 					tab.OnClick(func() {
 						defer v.changed()
-						v.SidebarTab = idx
+						v.SidebarTab = tb.idx
 					})
 				}
 			} else {
@@ -1292,6 +1378,11 @@ func (v *PDFViewer) sidebarView(t *ui.Theme, pg Page, invalidate func()) {
 				v.SidebarOpen = false
 			})
 		})
+
+		if hasCardsTab && v.SidebarTab == 2 {
+			v.relatedCardsListView(t, pg, related, opts)
+			return
+		}
 
 		if hasOutlines && v.SidebarTab == 1 {
 			ui.ScrollView().Key("pdf-outline-scroll").Style(s.Grow(1), s.MinHeight(0)).TrackScroll(v.OutlineScroll.Track()).Children(func() {
@@ -1592,6 +1683,20 @@ func (v *PDFViewer) floatingIslandView(t *ui.Theme, pg Page, wb WhiteboardStyle,
 				rotBtn.OnClick(func() {
 					defer v.changed()
 					v.RotateCW()
+				})
+			}
+
+			if !opts.Compact && opts.CreateCardFromCrop != nil {
+				cropTip := i18n.T("框选摘录为知识卡片")
+				if v.CropMode {
+					cropTip = i18n.T("拖拽框选区域（Esc 退出）")
+				}
+				cropBtn := pdfIconBtnActive("pdf-btn-crop", iconCrop, cropTip, false, v.CropMode, pg, t).
+					Label(i18n.T("框选摘录"))
+				cropBtn.OnClick(func() {
+					defer v.changed()
+					v.CropMode = !v.CropMode
+					v.cropDragging = false
 				})
 			}
 

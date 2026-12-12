@@ -13,11 +13,39 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+// CardEmbedMeta describes a knowledge card rendered inline inside a document.
+type CardEmbedMeta struct {
+	ID          string
+	Title       string
+	Kind        string
+	Tags        []string
+	SourceLabel string
+	SourceKind  string
+	HasSource   bool
+	ParseError  string
+}
+
+// RelatedCardItem is a lightweight card entry shown in a document's or
+// reader's related-cards sidebar section.
+type RelatedCardItem struct {
+	SpaceID string
+	RelPath string
+	ID      string
+	Title   string
+	Kind    string
+	Excerpt string
+	Locator string
+	Tags    []string
+}
+
+func (item RelatedCardItem) key() string { return item.SpaceID + ":" + item.RelPath }
+
 type NoteSection struct {
 	Document *document.Document
 	Revision uint64
 	Key      string
 	Options  Options
+	Card     *CardEmbedMeta
 }
 
 type noteSectionCache struct {
@@ -26,8 +54,23 @@ type noteSectionCache struct {
 	revision uint64
 	key      string
 	err      string
+	card     *CardEmbedMeta
 	editor   *Editor
 	options  Options
+}
+
+const (
+	sectionInsetX = 16
+	sectionInsetY = 8
+)
+
+func newReadOnlySection(doc *document.Document) *Editor {
+	ed := FromOwnedDocument(doc)
+	ed.SetReadOnly(true)
+	ed.printing = true
+	ed.noteSectionChild = true
+	ed.hideFrontmatter = true
+	return ed
 }
 
 func isNoteSectionEmbed(block *document.Block) bool {
@@ -97,13 +140,9 @@ func (e *Editor) layoutNoteSection(r *row, options Options, gap float32) float32
 		if cached != nil && cached.editor != nil {
 			cached.editor.ClearImages()
 		}
-		cached = &noteSectionCache{ref: ref, layout: layout, revision: section.Revision, key: section.Key, err: message}
+		cached = &noteSectionCache{ref: ref, layout: layout, revision: section.Revision, key: section.Key, err: message, card: section.Card}
 		if message == "" {
-			cached.editor = FromOwnedDocument(section.Document.Clone())
-			cached.editor.SetReadOnly(true)
-			cached.editor.printing = true
-			cached.editor.noteSectionChild = true
-			cached.editor.hideFrontmatter = true
+			cached.editor = newReadOnlySection(section.Document.Clone())
 			cached.editor.noteAncestors = map[string]bool{section.Key: true}
 			for key := range e.noteAncestors {
 				cached.editor.noteAncestors[key] = true
@@ -128,6 +167,12 @@ func (e *Editor) layoutNoteSection(r *row, options Options, gap float32) float32
 		child.viewport = child.contentEnd
 		cached.options = childOptions
 		height = 36 + child.contentEnd + 12
+		if cached.card != nil {
+			height = 40 + child.contentEnd + 14
+			if cached.card.HasSource {
+				height += 32
+			}
+		}
 	}
 	r.rect.H = height + gap
 	return r.rect.H
@@ -180,6 +225,9 @@ func (e *Editor) paintNoteSection(painter *ui.Painter, bounds ui.Rect, r row, th
 	box.X += bounds.X + deltaX
 	box.Y += bounds.Y + deltaY
 	box.H -= 8
+	if card := r.noteSection.card; card != nil {
+		return e.paintCardEmbed(painter, box, r, card, deltaY, theme)
+	}
 	painter.Fill(box, theme.Background, 10)
 	painter.Clip(box, 10, func() {
 		if e.page.CodeCard.HeaderFill.A > 0 {
@@ -226,21 +274,30 @@ func (e *Editor) noteSectionControls(options *Options, layout *ui.Signal[uint64]
 		id, ref string
 		box     ui.Rect
 		reveal  bool
+		card    *CardEmbedMeta
 	}
 	ui.For(func() []section {
 		layout.Get()
 		var items []section
-		if e.openNoteSection != nil {
+		if e.openNoteSection != nil || e.editCardEmbed != nil || e.convertCardEmbed != nil || e.openCardSource != nil {
 			for _, index := range e.noteSectionRows {
 				r := e.indexedRow(index)
 				box := r.rect
 				box.Y += e.ownerVisualDY(r.leaf.Owner)
-				items = append(items, section{r.leaf.Block.ID, r.leaf.Block.URL, box, options.RevealNoteSection != nil})
+				var card *CardEmbedMeta
+				if r.noteSection != nil {
+					card = r.noteSection.card
+				}
+				items = append(items, section{r.leaf.Block.ID, r.leaf.Block.URL, box, options.RevealNoteSection != nil, card})
 			}
 		}
 		return items
 	}, func(item section) string { return item.id }, func(item section) {
 		box, ref := item.box, item.ref
+		if item.card != nil {
+			e.cardEmbedControls(item.id, ref, box, item.card)
+			return
+		}
 		const revealW = float32(104)
 		width := box.W
 		if item.reveal {
@@ -307,9 +364,11 @@ func (e *Editor) noteSectionEmbedAtCaret() (leaf document.Leaf, ref wiki.Embed, 
 }
 
 func (e *Editor) convertNoteSection(leaf document.Leaf, ref wiki.Embed) {
+	// Preserve filename escapes such as %23 when typed text becomes a block.
+	url, _, _, _ := parseObsidianImageEmbed(leaf.Block.Text())
 	e.Engine.Edit(func() {
 		leaf.Block.Kind = "image"
-		leaf.Block.URL = ref.Target + "#" + ref.Heading
+		leaf.Block.URL = url
 		leaf.Block.Runs = []document.Run{{Text: ref.Label}}
 		e.SetSelection(leaf.Start, leaf.Start)
 	})

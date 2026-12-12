@@ -143,15 +143,7 @@ func (a *App) startAgentIPC() error {
 			writeControlJSON(w, http.StatusBadRequest, ControlResponse{Error: decErr.Error()})
 			return
 		}
-		var res any
-		var execErr error
-		if strings.TrimSpace(req.Action) == "clip.ai" {
-			res, execErr = a.handleClipAIAsync(r.Context(), req.Params)
-		} else {
-			res, execErr = a.invokeOnMain(r.Context(), func() (any, error) {
-				return a.handleControl(req)
-			})
-		}
+		res, execErr := a.dispatchControl(r.Context(), req)
 		if execErr != nil {
 			writeControlJSON(w, http.StatusOK, ControlResponse{OK: false, Live: true, Error: execErr.Error()})
 			return
@@ -289,12 +281,19 @@ func ExecuteControl(ctx context.Context, cfg Config, req ControlRequest) (result
 	if err != nil {
 		return nil, false, err
 	}
-	if strings.TrimSpace(req.Action) == "clip.ai" {
-		out, err := h.handleClipAIAsync(ctx, req.Params)
-		return out, false, err
-	}
-	out, err := h.handleControl(req)
+	out, err := h.dispatchControl(ctx, req)
 	return out, false, err
+}
+
+func (a *App) dispatchControl(ctx context.Context, req ControlRequest) (any, error) {
+	switch strings.TrimSpace(req.Action) {
+	case "clip.ai":
+		return a.handleClipAIAsync(ctx, req.Params)
+	case "plugin.update":
+		return a.ctlPluginUpdate(ctx, req.Params)
+	default:
+		return a.invokeOnMain(ctx, func() (any, error) { return a.handleControl(req) })
+	}
 }
 
 func callLiveIPC(ctx context.Context, cfg Config, req ControlRequest) (any, error) {
@@ -323,7 +322,15 @@ func callLiveIPC(ctx context.Context, cfg Config, req ControlRequest) (any, erro
 	if strings.TrimSpace(req.Action) == "clip.ai" && timeout < 60*time.Second {
 		timeout = 60 * time.Second
 	}
-	callCtx, cancel := context.WithTimeout(reqCtx, timeout)
+	// A batch of plugin downloads has a per-request HTTP timeout. Keep the
+	// caller's cancellation without imposing the short interactive IPC limit.
+	var callCtx context.Context
+	var cancel context.CancelFunc
+	if strings.TrimSpace(req.Action) == "plugin.update" {
+		callCtx, cancel = context.WithCancel(reqCtx)
+	} else {
+		callCtx, cancel = context.WithTimeout(reqCtx, timeout)
+	}
 	defer cancel()
 
 	httpReq, err := http.NewRequestWithContext(callCtx, http.MethodPost, "http://"+info.Addr+"/v1/control", bytes.NewReader(payload))

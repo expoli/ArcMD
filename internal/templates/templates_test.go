@@ -71,3 +71,45 @@ func TestDailyNote(t *testing.T) {
 		t.Fatal("from the daily template", doc.Blocks[0].Text(), doc.Blocks[1].Text())
 	}
 }
+
+func TestDailyFolderByLanguage(t *testing.T) {
+	t.Cleanup(func() { English, Traditional = false, false })
+	English, Traditional = false, true
+	if Folder() != DailyDirHant || PathFor(day) != DailyDirHant+"/2026-11-12.md" {
+		t.Fatal("Traditional folder", Folder(), PathFor(day))
+	}
+	English = true
+	if Folder() != "Daily" {
+		t.Fatal("English wins", Folder())
+	}
+	English, Traditional = false, false
+	if Folder() != DailyDir {
+		t.Fatal("Simplified folder", Folder())
+	}
+	for _, name := range []string{DailyTemplate, DailyDirHant, "daily"} {
+		if !IsDailyTemplate(name) {
+			t.Error("daily template", name)
+		}
+	}
+	if IsDailyTemplate("周报") {
+		t.Error("not a daily template")
+	}
+	if tpl, ok := FindDaily([]Template{{Name: "周报"}, {Name: DailyDirHant}}); !ok || tpl.Name != DailyDirHant {
+		t.Error("FindDaily", tpl, ok)
+	}
+}
+
+func TestFindDailyPrefersInterfaceLanguage(t *testing.T) {
+	english, traditional := English, Traditional
+	t.Cleanup(func() { English, Traditional = english, traditional })
+	list := []Template{{Name: "daily"}, {Name: "日記"}, {Name: "日记"}}
+	for _, tc := range []struct {
+		english, traditional bool
+		want                 string
+	}{{false, false, "日记"}, {false, true, "日記"}, {true, false, "daily"}} {
+		English, Traditional = tc.english, tc.traditional
+		if got, ok := FindDaily(list); !ok || got.Name != tc.want {
+			t.Errorf("daily template for %s = %q, want %q", Folder(), got.Name, tc.want)
+		}
+	}
+}

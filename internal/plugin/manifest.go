@@ -40,24 +40,26 @@ const (
 type Permission string
 
 const (
-	PermDocumentRead  Permission = "document:read"  // the open document and selection
-	PermDocumentWrite Permission = "document:write" // edit the open document
-	PermSpaceRead     Permission = "space:read"     // list and read the spaces' files
-	PermSpaceWrite    Permission = "space:write"    // create and change files in the spaces
-	PermNetwork       Permission = "network"        // reach the network
-	PermSecrets       Permission = "secrets"        // keep API keys or credentials in the local secret store
-	PermUIPanel       Permission = "ui:panel"       // show a panel of Markdown in the sidebar
+	PermDocumentRead   Permission = "document:read"   // the open document and selection
+	PermDocumentWrite  Permission = "document:write"  // edit the open document
+	PermSpaceRead      Permission = "space:read"      // list and read the spaces' files
+	PermSpaceWrite     Permission = "space:write"     // create and change files in the spaces
+	PermNetwork        Permission = "network"         // reach the network
+	PermSecrets        Permission = "secrets"         // keep API keys or credentials in the local secret store
+	PermClipboardWrite Permission = "clipboard:write" // write rich text to the system clipboard
+	PermUIPanel        Permission = "ui:panel"        // show a panel of Markdown in the sidebar
 )
 
 // Permissions lists every known permission with what to tell the user.
 var Permissions = map[Permission]string{
-	PermDocumentRead:  "Read the open document",
-	PermDocumentWrite: "Edit the open document",
-	PermSpaceRead:     "Read the files of the active space",
-	PermSpaceWrite:    "Create and change files in the active space",
-	PermNetwork:       "Connect to the internet",
-	PermSecrets:       "Store secrets, such as API keys, in the system keychain",
-	PermUIPanel:       "Show a panel in the sidebar",
+	PermDocumentRead:   "Read the open document",
+	PermDocumentWrite:  "Edit the open document",
+	PermSpaceRead:      "Read the files of the active space",
+	PermSpaceWrite:     "Create and change files in the active space",
+	PermNetwork:        "Connect to the internet",
+	PermSecrets:        "Store secrets, such as API keys, in the system keychain",
+	PermUIPanel:        "Show a panel in the sidebar",
+	PermClipboardWrite: "Write to the clipboard",
 }
 
 // Manifest describes a plugin: arcmd-plugin.json.
@@ -147,7 +149,7 @@ type SettingCondition struct {
 
 var (
 	idPattern      = regexp.MustCompile(`^[a-z0-9]+(?:[.-][a-z0-9]+)*\.[a-z0-9-]+$`)
-	versionPattern = regexp.MustCompile(`^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$`)
+	versionPattern = regexp.MustCompile(`^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$`)
 	localID        = regexp.MustCompile(`^[a-z0-9][a-z0-9-_.]*$`)
 	settingID      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-_.]*$`)
 )
@@ -236,7 +238,7 @@ func (m *Manifest) Validate() error {
 					bad("setting %q: option value and label must be non-empty", s.ID)
 				}
 			}
-		case "string", "bool", "spaces":
+		case "string", "textarea", "bool", "spaces":
 		case "secret":
 			if !slices.Contains(m.Permissions, PermSecrets) {
 				bad("secret setting %q needs the %q permission", s.ID, PermSecrets)

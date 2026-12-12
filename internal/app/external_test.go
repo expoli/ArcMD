@@ -846,14 +846,14 @@ func TestExternalMissingSplitWindowDirCheckDiskAndSettleDim(t *testing.T) {
 	tt.Frame()
 	tt.Advance(time.Second)
 	tt.Frame()
-	a.dragSettle = dragSettle{
-		active:  true,
-		space:   sp.ID,
-		rel:     "GoneSplit.md",
-		dim:     true,
-		started: a.now,
+	missing, ok := tt.Find("GoneSplit")
+	if !ok {
+		t.Fatal("missing external file has no sidebar row")
 	}
-	tt.Frame()
+	press := missing.Center()
+	tt.Press(press, 0)
+	tt.MoveTo(ui.Point{X: press.X + 12, Y: press.Y})
+	tt.Key(0, ui.KeyEscape)
 	if !a.dragSettle.active || !a.dragSettle.dim {
 		t.Fatalf("expected dragSettle to remain dim for missing row, got active=%v dim=%v", a.dragSettle.active, a.dragSettle.dim)
 	}

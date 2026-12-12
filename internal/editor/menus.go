@@ -72,6 +72,7 @@ var insertions = []insertion{
 	{name: "PDF 文档", kind: "pdf", search: "pdf document paper slide wendang wd", icon: iconFileDoc, tint: "orange", category: "media"},
 	{name: "EPUB 电子书", kind: "epub", search: "epub book ebook dianzishu dzs yuedu", icon: iconBookOpen, tint: "teal", category: "media"},
 	{name: "HTML 文档", kind: "html", search: "html htm web page wangye wy", icon: iconFileCode, tint: "blue", category: "media"},
+	{name: "知识卡片", kind: "card", search: "card knowledge zhishikapian zskp kapian kp", icon: iconLayers, tint: "indigo", category: "media"},
 	{name: "表格", kind: "table", search: "table biaoge bg", icon: iconTable, tint: "teal"},
 	{name: "折叠块", kind: "toggle", search: "toggle details fold collapse zhediekuai zdk zhedie", icon: iconToggle, tint: "indigo"},
 	{name: "分栏", kind: "columns", search: "columns grid fenlan fl shuanglan", icon: iconColumns, tint: "indigo"},
@@ -119,6 +120,7 @@ var (
 			{kind: "pdf"},
 			{kind: "epub"},
 			{kind: "html"},
+			{kind: "card"},
 		},
 		"diagrams": {
 			{kind: "mermaid-flow"},
@@ -196,6 +198,8 @@ func (e *Editor) slashItemAvailable(it insertion) bool {
 		return e.listDatabases != nil
 	case "db-new":
 		return e.createDatabase != nil
+	case "card":
+		return e.pickCard != nil
 	default:
 		return true
 	}
@@ -1166,7 +1170,8 @@ func (e *Editor) blockMenu(surface ui.Element) {
 						}
 						glassMenuSeparator(pal)
 						if e.bookmarks.toggle != nil {
-							_, marked := e.bookmarks.marks[id]
+							bookmarkID := firstBookmarkBlock(b).ID
+							_, marked := e.bookmarks.marks[bookmarkID]
 							bmIcon := iconBookmark
 							bmTint := mygostyle.Color{}
 							label := i18n.T("添加书签")
@@ -1177,7 +1182,7 @@ func (e *Editor) blockMenu(surface ui.Element) {
 							}
 							hover(e.glassMenuRow("bm-bookmark", bmIcon, bmTint, label, e.bookmarks.key, glassRowOpts{}, pal), "").OnClick(func() {
 								toggle := e.bookmarks.toggle
-								act(func() { toggle(id) })()
+								act(func() { toggle(bookmarkID) })()
 							})
 						}
 						hover(e.glassMenuRow("bm-add", iconSquarePlus, mygostyle.Color{}, i18n.T("在下方添加"), "", glassRowOpts{}, pal), "").OnClick(func() {
@@ -1316,8 +1321,10 @@ func (e *Editor) selectionBar(surface ui.Element) {
 	c := ui.Current()
 	sel := e.Selection().Range
 	menuWasOpen := e.selMenuOpen()
+	canFormat := e.canInlineFormat()
+	canComment := e.onCommentSelection != nil && e.CanCommentSelection()
 	// TeX source has no rich-text marks, and the bar can cover its popover.
-	if (!e.focused && !menuWasOpen) || sel.Start == sel.End || e.dragging || e.inlineEditing != "" || e.slashOpen || e.mark != nil || e.menuOpen || e.linkOpen || e.ctxMenuOpen || !e.canInlineFormat() {
+	if (!e.focused && !menuWasOpen) || sel.Start == sel.End || e.dragging || e.inlineEditing != "" || e.slashOpen || e.mark != nil || e.menuOpen || e.linkOpen || e.ctxMenuOpen || (!canFormat && !canComment) {
 		e.selTurnOpen, e.selAlignOpen = false, false
 		e.annotatePanel = false
 		return
@@ -1335,6 +1342,16 @@ func (e *Editor) selectionBar(surface ui.Element) {
 	last, _, _ := e.BoundsForRange(ui.TextInputRange{Start: sel.End, End: sel.End})
 	bounds := surface.Bounds()
 	width, height := float32(422), float32(42)
+	if !canFormat {
+		width = 40
+	} else {
+		if e.createCard != nil {
+			width += 30
+		}
+		if canComment {
+			width += 32
+		}
+	}
 
 	windowW, windowH := c.Size().Peek().Width, c.Size().Peek().Height
 	x := max(8, min(bounds.X+first.X-12, windowW-width-12))
@@ -1365,6 +1382,14 @@ func (e *Editor) selectionBar(surface ui.Element) {
 		bar := ui.Row().Key("selection-bar").Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(x), mygostyle.Top(selectionTop), mygostyle.Height(height), mygostyle.Padding(0, 8, 0, 8), mygostyle.Gap(8), mygostyle.Align(mygostyle.Center))
 
 		e.popover(bar).Children(func() {
+			if !canFormat {
+				if canComment {
+					markButton(e.page, "float:comment", iconMessageCircle, i18n.T("添加评论"), false).OnClick(func() {
+						e.TriggerCommentSelection()
+					})
+				}
+				return
+			}
 			drop := func(key, tip string, icon *ui.SVG, open *bool, build func(m *PopupMenu)) {
 				was := *open
 				shown := ui.NewSignal(was)
@@ -1442,6 +1467,18 @@ func (e *Editor) selectionBar(surface ui.Element) {
 			clearBtn.OnClick(func() {
 				e.ClearFormatting()
 			})
+			if e.createCard != nil {
+				cardBtn := markButton(e.page, "float:card", iconLayers, i18n.T("创建知识卡片"), false).Label(i18n.T("创建知识卡片"))
+				cardBtn.OnClick(func() {
+					body, blockID := e.CardSelectionMarkdown()
+					e.createCard(body, "", blockID)
+				})
+			}
+			if canComment {
+				markButton(e.page, "float:comment", iconMessageCircle, i18n.T("添加评论"), false).OnClick(func() {
+					e.TriggerCommentSelection()
+				})
+			}
 		})
 		if e.annotatePanel {
 			y := selectionTop()

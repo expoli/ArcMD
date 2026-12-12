@@ -11,182 +11,164 @@ import (
 
 const maxHighlightBytes = 512 * 1024
 
-// SourceHighlightCache computes and caches per-line rune-offset TextRanges
-// for raw Markdown source editing, allowing callers to submit only the
-// currently visible lines to ui.TextArea.TextRanges.
+// SourceHighlightCache lexes up to the last requested line. Each line keeps
+// the state needed to continue a fence, comment or math block on the next.
 type SourceHighlightCache struct {
-	text       string
-	tokens     CodeTokens
-	baseText   style.Color
-	caption    style.Color
-	marker     style.Color
-	lineRanges [][]ui.TextRange
-	valid      bool
+	text                      string
+	tokens                    CodeTokens
+	baseText, caption, marker style.Color
+	lines                     []string
+	highlighted               []sourceHighlightLine
+	fmEnd                     int
 }
 
-// VisibleRanges returns the cached syntax-highlight TextRanges covering lines
-// [firstLine, lastLine] inclusive. Calling it on unchanged text and theme is
-// O(visible lines).
+type sourceLexState struct {
+	inFence, inMathBlock, inHTMLComment bool
+	fenceChar                           byte
+	fenceLen                            int
+	fenceLang                           lexLang
+	fenceState                          lexState
+}
+
+type sourceHighlightLine struct {
+	nextRune int
+	after    sourceLexState
+	ranges   []ui.TextRange
+}
+
+// VisibleRanges returns syntax highlighting for the inclusive line interval.
 func (c *SourceHighlightCache) VisibleRanges(text string, pg Page, firstLine, lastLine int) []ui.TextRange {
 	if c == nil || text == "" || len(text) > maxHighlightBytes {
 		return nil
 	}
-	if !c.valid || c.text != text || c.tokens != pg.Tokens || c.baseText != pg.CodeText || c.caption != pg.Caption || c.marker != pg.Marker {
-		c.rebuild(text, pg)
+	if c.text != text || c.tokens != pg.Tokens || c.baseText != pg.CodeText || c.caption != pg.Caption || c.marker != pg.Marker {
+		c.update(text, pg)
 	}
-	n := len(c.lineRanges)
-	if n == 0 {
-		return nil
+	first := max(0, min(firstLine, len(c.lines)-1))
+	last := max(first, min(lastLine, len(c.lines)-1))
+	var prev sourceHighlightLine
+	if n := len(c.highlighted); n > 0 {
+		prev = c.highlighted[n-1]
 	}
-	firstLine = max(0, min(firstLine, n-1))
-	lastLine = max(firstLine, min(lastLine, n-1))
+	for i := len(c.highlighted); i <= last; i++ {
+		line := c.lines[i]
+		n := utf8.RuneCountInString(line)
+		prev.ranges = highlightSourceLine(line, prev.nextRune, n, i <= c.fmEnd, i == 0 || i == c.fmEnd, &prev.after, pg)
+		prev.nextRune += n + 1
+		c.highlighted = append(c.highlighted, prev)
+	}
+	visible := c.highlighted[first : last+1]
 	total := 0
-	for i := firstLine; i <= lastLine; i++ {
-		total += len(c.lineRanges[i])
-	}
-	if total == 0 {
-		return nil
+	for _, line := range visible {
+		total += len(line.ranges)
 	}
 	out := make([]ui.TextRange, 0, total)
-	for i := firstLine; i <= lastLine; i++ {
-		out = append(out, c.lineRanges[i]...)
+	for _, line := range visible {
+		out = append(out, line.ranges...)
 	}
 	return out
 }
 
-func (c *SourceHighlightCache) rebuild(text string, pg Page) {
-	c.text = text
-	c.tokens = pg.Tokens
-	c.baseText = pg.CodeText
-	c.caption = pg.Caption
-	c.marker = pg.Marker
-	c.valid = true
-
-	lineCount := 1 + strings.Count(text, "\n")
-	lines := make([][]ui.TextRange, lineCount)
-
-	// Detect leading YAML frontmatter block (`---` on line 0 closed by `---` or `...`).
-	fmEndLine := -1
+func sourceFrontmatterEnd(text string) int {
 	if strings.HasPrefix(text, "---\n") || strings.HasPrefix(text, "---\r\n") {
-		pos := strings.IndexByte(text, '\n') + 1
-		for ln := 1; pos < len(text); ln++ {
-			nl := strings.IndexByte(text[pos:], '\n')
-			var seg string
-			if nl < 0 {
-				seg = text[pos:]
-				pos = len(text)
-			} else {
-				seg = text[pos : pos+nl]
-				pos += nl + 1
+		_, body, _ := strings.Cut(text, "\n")
+		i := 1
+		for line := range strings.SplitSeq(body, "\n") {
+			switch strings.TrimSpace(line) {
+			case "---", "...":
+				return i
 			}
-			trimmed := strings.TrimSpace(seg)
-			if trimmed == "---" || trimmed == "..." {
-				fmEndLine = ln
-				break
-			}
+			i++
 		}
 	}
+	return -1
+}
 
-	inFence := false
-	var fenceChar byte
-	fenceLen := 0
-	fenceLang := langPlain
-	fenceState := lexNormal
-	inMathBlock := false
-	inHTMLComment := false
-
-	pos := 0
-	runeOff := 0
-	for lineIdx := 0; lineIdx < lineCount; lineIdx++ {
-		nl := strings.IndexByte(text[pos:], '\n')
-		var line string
-		hasNL := false
-		if nl < 0 {
-			line = text[pos:]
-			pos = len(text)
-		} else {
-			line = text[pos : pos+nl]
-			pos += nl + 1
-			hasNL = true
+func (c *SourceHighlightCache) update(text string, pg Page) {
+	lines := strings.Split(text, "\n")
+	end := sourceFrontmatterEnd(text)
+	keep := 0
+	// A closing YAML delimiter can change the meaning of earlier lines.
+	// Otherwise the unchanged prefix has the same rune offsets and lexer state.
+	if end == c.fmEnd && c.tokens == pg.Tokens && c.baseText == pg.CodeText && c.caption == pg.Caption && c.marker == pg.Marker {
+		for keep < min(len(c.highlighted), len(lines)) && lines[keep] == c.lines[keep] {
+			keep++
 		}
-		lineRunes := utf8.RuneCountInString(line)
-		var ranges []ui.TextRange
+	}
+	clear(c.highlighted[keep:])
+	c.highlighted = c.highlighted[:keep]
+	c.text, c.lines, c.fmEnd = text, lines, end
+	c.tokens, c.baseText, c.caption, c.marker = pg.Tokens, pg.CodeText, pg.Caption, pg.Marker
+}
 
-		switch {
-		case fmEndLine >= 0 && lineIdx <= fmEndLine:
-			if lineIdx == 0 || lineIdx == fmEndLine {
-				if lineRunes > 0 {
-					ranges = append(ranges, ui.TextRange{Start: runeOff, End: runeOff + lineRunes, Color: pg.Tokens.Comment})
-				}
-			} else {
-				spans := lexConfigLine(langYAML, line, pg)
-				ranges = appendSpansAsRanges(ranges, spans, runeOff, pg.CodeText)
-			}
-
-		case inFence:
-			if isClosingFence(line, fenceChar, fenceLen) {
-				inFence = false
-				fenceLang = langPlain
-				fenceState = lexNormal
-				if lineRunes > 0 {
-					ranges = append(ranges, ui.TextRange{Start: runeOff, End: runeOff + lineRunes, Color: pg.Tokens.Comment})
-				}
-			} else if fenceLang != langPlain {
-				spans, nextState := lexLine(fenceLang, line, fenceState, pg)
-				fenceState = nextState
-				ranges = appendSpansAsRanges(ranges, spans, runeOff, pg.CodeText)
-			} else if lineRunes > 0 {
-				ranges = append(ranges, ui.TextRange{Start: runeOff, End: runeOff + lineRunes, Color: pg.Tokens.String})
-			}
-
-		case inMathBlock:
-			if strings.TrimSpace(line) == "$$" {
-				inMathBlock = false
-				if lineRunes > 0 {
-					ranges = append(ranges, ui.TextRange{Start: runeOff, End: runeOff + lineRunes, Color: pg.Tokens.Comment})
-				}
-			} else if lineRunes > 0 {
-				ranges = append(ranges, ui.TextRange{Start: runeOff, End: runeOff + lineRunes, Color: pg.Tokens.String})
-			}
-
-		case inHTMLComment:
-			if end := strings.Index(line, "-->"); end >= 0 {
-				endRune := runeOff + utf8.RuneCountInString(line[:end+3])
-				if endRune > runeOff {
-					ranges = append(ranges, ui.TextRange{Start: runeOff, End: endRune, Color: pg.Tokens.Comment})
-				}
-				inHTMLComment = false
-				if end+3 < len(line) {
-					ranges, inHTMLComment = appendMarkdownInlineRanges(ranges, line[end+3:], endRune, pg)
-				}
-			} else if lineRunes > 0 {
+func highlightSourceLine(line string, runeOff, lineRunes int, inFrontmatter, delimiter bool, state *sourceLexState, pg Page) []ui.TextRange {
+	var ranges []ui.TextRange
+	switch {
+	case inFrontmatter:
+		if delimiter {
+			if lineRunes > 0 {
 				ranges = append(ranges, ui.TextRange{Start: runeOff, End: runeOff + lineRunes, Color: pg.Tokens.Comment})
 			}
-
-		default:
-			if ch, n, info, ok := parseOpeningFence(line); ok {
-				inFence = true
-				fenceChar, fenceLen = ch, n
-				fenceLang = normalizeLexLang(info)
-				fenceState = lexNormal
-				ranges = appendFenceHeaderRanges(ranges, line, runeOff, pg)
-			} else if strings.TrimSpace(line) == "$$" {
-				inMathBlock = true
-				if lineRunes > 0 {
-					ranges = append(ranges, ui.TextRange{Start: runeOff, End: runeOff + lineRunes, Color: pg.Tokens.Comment})
-				}
-			} else {
-				ranges, inHTMLComment = highlightMarkdownSourceLine(line, runeOff, pg)
-			}
+		} else {
+			spans := lexConfigLine(langYAML, line, pg)
+			ranges = appendSpansAsRanges(ranges, spans, runeOff, pg.CodeText)
 		}
 
-		lines[lineIdx] = ranges
-		runeOff += lineRunes
-		if hasNL {
-			runeOff++
+	case state.inFence:
+		if isClosingFence(line, state.fenceChar, state.fenceLen) {
+			*state = sourceLexState{}
+			if lineRunes > 0 {
+				ranges = append(ranges, ui.TextRange{Start: runeOff, End: runeOff + lineRunes, Color: pg.Tokens.Comment})
+			}
+		} else if state.fenceLang != langPlain {
+			spans, nextState := lexLine(state.fenceLang, line, state.fenceState, pg)
+			state.fenceState = nextState
+			ranges = appendSpansAsRanges(ranges, spans, runeOff, pg.CodeText)
+		} else if lineRunes > 0 {
+			ranges = append(ranges, ui.TextRange{Start: runeOff, End: runeOff + lineRunes, Color: pg.Tokens.String})
+		}
+
+	case state.inMathBlock:
+		if strings.TrimSpace(line) == "$$" {
+			state.inMathBlock = false
+			if lineRunes > 0 {
+				ranges = append(ranges, ui.TextRange{Start: runeOff, End: runeOff + lineRunes, Color: pg.Tokens.Comment})
+			}
+		} else if lineRunes > 0 {
+			ranges = append(ranges, ui.TextRange{Start: runeOff, End: runeOff + lineRunes, Color: pg.Tokens.String})
+		}
+
+	case state.inHTMLComment:
+		if end := strings.Index(line, "-->"); end >= 0 {
+			endRune := runeOff + utf8.RuneCountInString(line[:end+3])
+			if endRune > runeOff {
+				ranges = append(ranges, ui.TextRange{Start: runeOff, End: endRune, Color: pg.Tokens.Comment})
+			}
+			state.inHTMLComment = false
+			if end+3 < len(line) {
+				ranges, state.inHTMLComment = appendMarkdownInlineRanges(ranges, line[end+3:], endRune, pg)
+			}
+		} else if lineRunes > 0 {
+			ranges = append(ranges, ui.TextRange{Start: runeOff, End: runeOff + lineRunes, Color: pg.Tokens.Comment})
+		}
+
+	default:
+		if ch, n, info, ok := parseOpeningFence(line); ok {
+			state.inFence = true
+			state.fenceChar, state.fenceLen = ch, n
+			state.fenceLang = normalizeLexLang(info)
+			state.fenceState = lexNormal
+			ranges = appendFenceHeaderRanges(ranges, line, runeOff, pg)
+		} else if strings.TrimSpace(line) == "$$" {
+			state.inMathBlock = true
+			if lineRunes > 0 {
+				ranges = append(ranges, ui.TextRange{Start: runeOff, End: runeOff + lineRunes, Color: pg.Tokens.Comment})
+			}
+		} else {
+			ranges, state.inHTMLComment = highlightMarkdownSourceLine(line, runeOff, pg)
 		}
 	}
-	c.lineRanges = lines
+	return ranges
 }
 
 func appendSpansAsRanges(dst []ui.TextRange, spans []ui.Span, startRune int, base style.Color) []ui.TextRange {
@@ -367,13 +349,12 @@ func highlightMarkdownSourceLine(line string, runeOff int, pg Page) ([]ui.TextRa
 
 	// Pipe table separator / pipes.
 	if trimmed[0] == '|' {
-		for i := curByte; i < len(line); {
-			r, sz := utf8.DecodeRuneInString(line[i:])
+		pos := curRune
+		for _, r := range line[curByte:] {
 			if r == '|' {
-				posR := runeOff + utf8.RuneCountInString(line[:i])
-				ranges = append(ranges, ui.TextRange{Start: posR, End: posR + 1, Color: pg.Tokens.Comment})
+				ranges = append(ranges, ui.TextRange{Start: pos, End: pos + 1, Color: pg.Tokens.Comment})
 			}
-			i += sz
+			pos++
 		}
 	}
 

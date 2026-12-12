@@ -7,6 +7,7 @@ import (
 
 	"github.com/Ciao1019/ArcMD/internal/database"
 	"github.com/Ciao1019/ArcMD/internal/dbview"
+	"github.com/Ciao1019/ArcMD/internal/i18n"
 	"github.com/Ciao1019/ArcMD/internal/vault"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -100,6 +101,16 @@ func TestTableRenderAndBrowse(t *testing.T) {
 	// Default footer displays total count "共 3 条".
 	if !tt.HasText("共 3 条") {
 		t.Fatalf("expected row count badge in header, got texts=%v", tt.Texts())
+	}
+}
+
+func TestTraditionalTableRecordCount(t *testing.T) {
+	lang := i18n.Language()
+	t.Cleanup(func() { i18n.SetLanguage(lang) })
+	i18n.SetLanguage("zh-Hant")
+	_, tt, _, _, _ := makeTester(t, buildTestStore(t))
+	if !tt.HasText("3 筆資料") {
+		t.Fatalf("table record count is missing: %v", tt.Texts())
 	}
 }
 
@@ -362,8 +373,8 @@ func TestBeuiTableSortSelectHandlesAndInsert(t *testing.T) {
 	}
 
 	// 1. Meta row count & header sort cycling (none -> asc -> desc -> none).
-	if !tt.HasText("3 行") {
-		t.Fatalf("expected '3 行' in table meta strip, texts=%v", tt.Texts())
+	if !tt.HasText("3 条记录") {
+		t.Fatalf("expected '3 条记录' in table meta strip, texts=%v", tt.Texts())
 	}
 	if err := tt.Click("负责人"); err != nil {
 		t.Fatalf("click 负责人 header sort (asc) failed: %v", err)
@@ -484,8 +495,8 @@ func TestBeuiTableSortSelectHandlesAndInsert(t *testing.T) {
 	tt.Key(0, ui.KeyEnter)
 	tt.Frame()
 
-	if len(st.Records()) != 4 || !tt.HasText("新插行") || !tt.HasText("4 行") {
-		t.Fatalf("expected inserted row 新插行 and '4 行', count=%d texts=%v", len(st.Records()), tt.Texts())
+	if len(st.Records()) != 4 || !tt.HasText("新插行") || !tt.HasText("4 条记录") {
+		t.Fatalf("expected inserted row 新插行 and '4 条记录', count=%d texts=%v", len(st.Records()), tt.Texts())
 	}
 	res := st.Query(state.ActiveViewID(), database.QueryOptions{Now: time.Date(2026, 11, 23, 12, 0, 0, 0, time.UTC)})
 	planRowIdx, newRowIdx := -1, -1

@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Ciao1019/ArcMD/internal/prefs"
 	"github.com/Ciao1019/ArcMD/internal/uitest"
 	"github.com/Ciao1019/ArcMD/internal/vault"
 	"github.com/egoist/mygo/ui"
@@ -74,15 +75,19 @@ func TestDocumentInItsOwnWindow(t *testing.T) {
 }
 
 type fakeMainWindow struct {
-	shown, hidden, focused int
-	fullScreen             bool
+	shown, hidden, focused, restored int
+	minimized, fullScreen            bool
 }
 
-func (w *fakeMainWindow) Show()                { w.shown++ }
-func (w *fakeMainWindow) Hide()                { w.hidden++ }
-func (w *fakeMainWindow) Focus()               { w.focused++ }
-func (w *fakeMainWindow) IsFullScreen() bool   { return w.fullScreen }
-func (w *fakeMainWindow) SetFullScreen(v bool) { w.fullScreen = v }
+func (w *fakeMainWindow) Show()              { w.shown++ }
+func (w *fakeMainWindow) Hide()              { w.hidden++ }
+func (w *fakeMainWindow) Focus()             { w.focused++ }
+func (w *fakeMainWindow) Restore()           { w.restored++; w.minimized = false }
+func (w *fakeMainWindow) IsMinimized() bool  { return w.minimized }
+func (w *fakeMainWindow) IsFullScreen() bool { return w.fullScreen }
+func (w *fakeMainWindow) SetFullScreen(v bool) {
+	w.fullScreen = v
+}
 
 func TestMacOSMainWindowCloseHidesInsteadOfQuitting(t *testing.T) {
 	a, tt := newTestApp(t)
@@ -118,9 +123,10 @@ func TestMacOSMainWindowCloseHidesInsteadOfQuitting(t *testing.T) {
 		t.Fatalf("expected full-screen exit before hide: fullScreen=%v hideAfter=%v hidden=%d", mw.fullScreen, a.hideAfterFullScreen, mw.hidden)
 	}
 
-	// 4. Explicit quit (⌘Q) on macOS or normal close on Windows/Linux allows window destruction.
+	// 4. Explicit quit (⌘Q) on macOS or CloseBehaviorQuit on Windows/Linux allows window destruction.
+	a.prefs.CloseBehavior = prefs.CloseBehaviorQuit
 	if !a.closeMain(mw, "windows") {
-		t.Fatal("expected Windows closeMain to allow window close")
+		t.Fatal("expected Windows closeMain with CloseBehaviorQuit to allow window close")
 	}
 	a.quitting = true
 	if !a.closeMain(mw, "darwin") {

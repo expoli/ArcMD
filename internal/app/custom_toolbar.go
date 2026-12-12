@@ -12,7 +12,12 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-const minToolbarCardWidth = 520
+const (
+	minToolbarCardWidth   = 520
+	toolbarButtonWidth    = 30
+	toolbarSeparatorWidth = 14
+	toolbarGap            = 2
+)
 
 // customToolbarModal holds the UI state for the customizable document toolbar modal.
 type customToolbarModal struct {
@@ -39,6 +44,7 @@ var toolbarGroups = []string{
 }
 
 var toolbarItemDefs = []toolbarItemDef{
+	{id: prefs.ToolbarSeparator, label: "工具栏分隔符", tip: "可重复添加，用竖线给工具分组", group: "布局"},
 	// 插入
 	{id: "table", label: "表格", tip: "插入表格", icon: iconTable, group: "插入"},
 	{id: "code-block", label: "代码块", tip: "插入代码块", icon: iconCodeBlock, group: "插入"},
@@ -83,82 +89,21 @@ func (a *App) openCustomToolbar() {
 }
 
 func (a *App) activeToolbarItems() []string {
-	if a.prefs == nil || len(a.prefs.ToolbarItems) == 0 {
+	if a.prefs == nil {
 		return nil
 	}
-	out := make([]string, 0, len(a.prefs.ToolbarItems))
-	seen := make(map[string]bool, len(a.prefs.ToolbarItems))
-	for _, id := range a.prefs.ToolbarItems {
-		if !prefs.IsValidToolbarItem(id) || seen[id] {
-			continue
-		}
-		seen[id] = true
-		out = append(out, id)
-	}
-	return out
-}
-
-func (a *App) hasToolbarItem(id string) bool {
-	if a.prefs == nil {
-		return false
-	}
-	return slices.Contains(a.prefs.ToolbarItems, id)
+	return a.prefs.ToolbarItems
 }
 
 func (a *App) setToolbarItems(items []string) {
 	if a.prefs == nil {
 		return
 	}
-	var cleaned []string
-	seen := make(map[string]bool, len(items))
-	for _, id := range items {
-		if !prefs.IsValidToolbarItem(id) || seen[id] {
-			continue
-		}
-		seen[id] = true
-		cleaned = append(cleaned, id)
+	cleaned := prefs.NormalizeToolbarItems(items)
+	if !slices.Equal(a.prefs.ToolbarItems, cleaned) {
+		a.prefs.ToolbarItems = cleaned
+		a.savePrefs()
 	}
-	a.prefs.ToolbarItems = cleaned
-	a.savePrefs()
-}
-
-func (a *App) toggleToolbarItem(id string) {
-	if !prefs.IsValidToolbarItem(id) || a.prefs == nil {
-		return
-	}
-	cur := a.activeToolbarItems()
-	if idx := slices.Index(cur, id); idx >= 0 {
-		cur = slices.Delete(cur, idx, idx+1)
-	} else {
-		cur = append(cur, id)
-	}
-	a.setToolbarItems(cur)
-}
-
-func (a *App) moveToolbarItem(index, delta int) {
-	cur := a.activeToolbarItems()
-	next := index + delta
-	if index < 0 || index >= len(cur) || next < 0 || next >= len(cur) {
-		return
-	}
-	cur[index], cur[next] = cur[next], cur[index]
-	a.setToolbarItems(cur)
-}
-
-func (a *App) removeToolbarItem(id string) {
-	cur := a.activeToolbarItems()
-	if idx := slices.Index(cur, id); idx >= 0 {
-		cur = slices.Delete(cur, idx, idx+1)
-		a.setToolbarItems(cur)
-	}
-}
-
-func (a *App) applyToolbarPreset(preset []string) {
-	a.setToolbarItems(slices.Clone(preset))
-}
-
-func (a *App) clearToolbarItems() {
-	a.setToolbarItems(nil)
 }
 
 func (a *App) toolbarItemTooltip(def toolbarItemDef) string {
@@ -223,7 +168,7 @@ func (a *App) toolbarItemActive(d *document, id string) bool {
 }
 
 func (a *App) runToolbarItem(d *document, id string) {
-	if d == nil || d.loadErr != nil || d.isPDF() || d.isBook() || d.isMDZ() || d.isDatabase() || d.isWhiteboard() {
+	if id == prefs.ToolbarSeparator || d == nil || d.loadErr != nil || d.isPDF() || d.isBook() || d.isMDZ() || d.isDatabase() || d.isWhiteboard() {
 		return
 	}
 	run := func(fn func()) {
@@ -310,6 +255,59 @@ func (a *App) customToolbarContextMenu(m *editor.PopupMenu) {
 	})
 }
 
+// toolbarControl draws both the live toolbar and its editable preview. Only
+// the caller wires interactions, so arranging tools never edits the document.
+func toolbarControl(t *ui.Theme, def toolbarItemDef, key, tip string, disabled bool) ui.Element {
+	label := i18n.T(def.label)
+	if def.id != prefs.ToolbarSeparator {
+		return iconButtonWithTheme(t, key, def.icon, label, tip, disabled).Style(s.NoShrink(true))
+	}
+	b := ui.Box().Key(key).Role(ui.RoleSeparator).Label(label).
+		Style(s.Width(toolbarSeparatorWidth), s.Height(toolbarButtonWidth), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center))
+	b.Children(func() { toolbarDividerLine(t) })
+	return b
+}
+
+func toolbarDividerLine(t *ui.Theme) {
+	ui.Box().Style(s.Width(1), s.Height(14), s.Background(t.Text.Alpha(0.32)))
+}
+
+func toolbarItemWidth(id string) float32 {
+	if id == prefs.ToolbarSeparator {
+		return toolbarSeparatorWidth
+	}
+	return toolbarButtonWidth
+}
+
+// toolbarInlineCount reserves room for the overflow button only when the
+// whole strip does not fit. A divider takes less room than an action.
+func toolbarInlineCount(items []string, cardWidth float32) int {
+	if cardWidth <= 0 {
+		return len(items)
+	}
+	available := cardWidth - 310
+	var used float32
+	withOverflow := 0
+	for i, id := range items {
+		if i != 0 {
+			used += toolbarGap
+		}
+		used += toolbarItemWidth(id)
+		if used > available {
+			if !slices.ContainsFunc(items[i:], toolbarAction) {
+				return i // Only trailing dividers would overflow.
+			}
+			return withOverflow
+		}
+		if used+toolbarGap+toolbarButtonWidth <= available {
+			withOverflow = i + 1
+		}
+	}
+	return len(items)
+}
+
+func toolbarAction(id string) bool { return id != prefs.ToolbarSeparator }
+
 func (a *App) customToolbarCorner(d *document, cardWidth float32) {
 	c := ui.Current()
 	if cardWidth > 0 && cardWidth < minToolbarCardWidth {
@@ -319,21 +317,18 @@ func (a *App) customToolbarCorner(d *document, cardWidth float32) {
 	if len(items) == 0 {
 		return
 	}
-	maxInline := len(items)
-	if cardWidth > 0 {
-		avail := cardWidth - 310
-		fit := max(1, int(avail/31))
-		if fit < len(items) {
-			maxInline = max(1, fit-1)
-		}
-	}
+	maxInline := toolbarInlineCount(items, cardWidth)
 	t := c.Theme()
-	row := ui.Row().Key("custom-toolbar-strip").Style(s.Gap(2), s.Align(s.Center))
+	row := ui.Row().Key("custom-toolbar-strip").Style(s.Gap(toolbarGap), s.Align(s.Center))
 	a.contextMenu(row, a.customToolbarContextMenu)
 	row.Children(func() {
-		for _, id := range items[:maxInline] {
+		for i, id := range items[:maxInline] {
 			def, ok := toolbarItemByID[id]
 			if !ok {
+				continue
+			}
+			if id == prefs.ToolbarSeparator {
+				toolbarControl(t, def, fmt.Sprintf("quick-divider-%d", i), "", false)
 				continue
 			}
 			richEd := d.toolbarRichEditor()
@@ -344,7 +339,7 @@ func (a *App) customToolbarCorner(d *document, cardWidth float32) {
 			} else if disabled && d.ed != nil && d.ed.ReadOnly {
 				tip = i18n.T("只读时不能修改格式")
 			}
-			btn := iconButton("quick-"+id, def.icon, i18n.T(def.label), tip, disabled)
+			btn := toolbarControl(t, def, "quick-"+id, tip, disabled)
 			a.contextMenu(btn, a.customToolbarContextMenu)
 			if !disabled && a.toolbarItemActive(d, id) {
 				if !a.inWindow(d) && a.split == nil {
@@ -357,10 +352,22 @@ func (a *App) customToolbarCorner(d *document, cardWidth float32) {
 				a.runToolbarItem(d, id)
 			})
 		}
-		if maxInline < len(items) {
-			rest := items[maxInline:]
+		rest := items[maxInline:]
+		hasMore := slices.ContainsFunc(rest, toolbarAction)
+		if hasMore {
 			more := a.iconMenuButton("quick-overflow", iconChevronsRight, i18n.T("更多快捷工具"), i18n.T("更多快捷工具"), false, func(m *editor.PopupMenu) {
+				// At a menu boundary there is no previous group to divide.
+				hasAction, divide := false, false
 				for _, id := range rest {
+					if id == prefs.ToolbarSeparator {
+						divide = hasAction
+						continue
+					}
+					if divide {
+						m.Separator()
+						divide = false
+					}
+					hasAction = true
 					def, ok := toolbarItemByID[id]
 					if !ok {
 						continue
@@ -386,177 +393,8 @@ func (a *App) customToolbarCorner(d *document, cardWidth float32) {
 			})
 			a.contextMenu(more, a.customToolbarContextMenu)
 		}
-		if !d.source {
+		if !d.source && (hasMore || maxInline > 0 && items[maxInline-1] != prefs.ToolbarSeparator) {
 			ui.Box().Style(s.Width(1), s.Height(14)).Style(s.Margin(0, 3), s.Background(separator(t)))
-		}
-	})
-}
-
-func (a *App) customToolbarView() {
-	c := ui.Current()
-	if !a.toolbarModal.open {
-		return
-	}
-
-	winW, winH := c.Size().Get().Width, c.Size().Get().Height
-	modalW := min(float32(576), winW-c.Theme().Space(20))
-	modalH := min(float32(592), winH-96)
-
-	a.spaceModal("custom-toolbar", &a.toolbarModal.open, func(t *ui.Theme) {
-		modelView(a, func() uint64 { return a.optionsRevision }, func() {
-			items := a.activeToolbarItems()
-			ui.Column().Key("custom-toolbar-body").Style(s.Width(modalW), s.Height(modalH)).Style(s.Gap(12)).Children(func() {
-				// Header
-				ui.Row().Style(s.Gap(12), s.Align(s.Center)).Children(func() {
-					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-						ui.Text(i18n.T("自定义工具栏")).Style(s.FontSize(17), s.FontWeight(600))
-						ui.Text(i18n.T("将常用操作放在文档右上角，修改实时生效。")).Style(s.FontSize(12), s.TextColor(t.TextMuted))
-					})
-					a.button("toolbar-preset-common", i18n.T("常用写作工具"), sbtnSecondary, false).OnClick(func() {
-						a.applyToolbarPreset(toolbarCommonPreset)
-					})
-					a.button("toolbar-clear", i18n.T("清空"), sbtnSecondary, len(items) == 0).OnClick(func() {
-						a.clearToolbarItems()
-					})
-				})
-
-				// Active toolbar strip with reorder & remove controls
-				ui.Column().Key("toolbar-active-strip").Style(s.Radius(10), s.Background(t.Text.Alpha(0.04)), s.BorderWidth(1), s.BorderColor(t.Text.Alpha(0.07)), s.Padding(10, 12), s.Gap(8)).Children(func() {
-					ui.Row().Style(s.Align(s.Center)).Children(func() {
-						ui.Text(i18n.T("当前工具栏顺序")).Style(s.FontSize(12), s.FontWeight(500), s.TextColor(t.TextMuted), s.Grow(1))
-						ui.Textf(i18n.T("已启用 %d 项"), len(items)).Style(s.FontSize(11.5), s.TextColor(t.TextMuted))
-					})
-					if len(items) == 0 {
-						ui.Row().Style(s.Height(32), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-							ui.Text(i18n.T("暂未启用快捷按钮 · 点击下方项目或「常用写作工具」添加")).Style(s.FontSize(12.5), s.TextColor(t.TextMuted))
-						})
-						return
-					}
-					const cols = 3
-					ui.ScrollView().Key("toolbar-active-scroll").Style(s.MaxHeight(108), s.MinHeight(0), s.Gap(6)).Children(func() {
-						for rowStart := 0; rowStart < len(items); rowStart += cols {
-							rowEnd := min(rowStart+cols, len(items))
-							ui.Row().Key(fmt.Sprintf("active-row-%d", rowStart)).Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-								for idx := rowStart; idx < rowEnd; idx++ {
-									id := items[idx]
-									def, ok := toolbarItemByID[id]
-									if !ok {
-										continue
-									}
-									pos := idx
-									label := i18n.T(def.label)
-									ui.Row().Key("active-chip:"+id).Style(s.Basis(0), s.Grow(1), s.MinWidth(0), s.Height(30), s.Padding(0, 6, 0, 8), s.Gap(4), s.Radius(7), s.Background(t.Text.Alpha(0.05)), s.BorderWidth(1), s.BorderColor(t.Text.Alpha(0.08)), s.Align(s.Center)).Children(func() {
-										ui.Icon(def.icon).Style(s.FontSize(14), s.TextColor(t.Accent))
-										ui.Text(label).Style(s.FontSize(12.5), s.FontWeight(500), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
-										toolbarChipStepBtn("move-left:"+id, "←", i18n.T("左移")+" "+label, pos == 0, func() {
-											a.moveToolbarItem(pos, -1)
-										})
-										toolbarChipStepBtn("move-right:"+id, "→", i18n.T("右移")+" "+label, pos == len(items)-1, func() {
-											a.moveToolbarItem(pos, 1)
-										})
-										toolbarChipStepBtn("remove:"+id, "×", i18n.T("移除")+" "+label, false, func() {
-											a.removeToolbarItem(id)
-										})
-									})
-								}
-								for pad := rowEnd - rowStart; pad < cols; pad++ {
-									ui.Box().Key(fmt.Sprintf("active-pad-%d-%d", rowStart, pad)).Style(s.Basis(0), s.Grow(1))
-								}
-							})
-						}
-					})
-				})
-
-				// Grouped grid of all 23 actions
-				ui.ScrollView().Key("toolbar-catalog").Style(s.Grow(1), s.MinHeight(0), s.Gap(12)).Children(func() {
-					for _, g := range toolbarGroups {
-						var groupDefs []toolbarItemDef
-						for _, def := range toolbarItemDefs {
-							if def.group == g {
-								groupDefs = append(groupDefs, def)
-							}
-						}
-						ui.Column().Key("group:" + g).Style(s.Gap(6)).Children(func() {
-							ui.Text(i18n.T(g)).Style(s.FontSize(12), s.FontWeight(600), s.TextColor(t.TextMuted))
-							const gridCols = 4
-							for r := 0; r < len(groupDefs); r += gridCols {
-								end := min(r+gridCols, len(groupDefs))
-								ui.Row().Key(fmt.Sprintf("row-%s-%d", g, r)).Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-									for _, def := range groupDefs[r:end] {
-										itemDef := def
-										on := slices.Contains(items, itemDef.id)
-										label := i18n.T(itemDef.label)
-										tile := ui.Row().Key("toggle:"+itemDef.id).Style(s.Basis(0), s.Grow(1), s.MinWidth(0), s.Height(34), s.Padding(0, 9, 0, 9), s.Gap(7), s.Radius(8), s.Align(s.Center), s.Cursor(s.CursorPointer)).Focusable().
-											Role(ui.RoleCheckBox).Label(label).Checked(on).Tooltip(a.toolbarItemTooltip(itemDef))
-										if on {
-											tile.Style(s.Background(t.Accent.Alpha(0.14))).Style(s.BorderWidth(1), s.BorderColor(t.Accent.Alpha(0.45)))
-										} else {
-											tile.Style(s.Background(t.Text.Alpha(0.035))).Style(s.BorderWidth(1), s.BorderColor(t.Text.Alpha(0.06)))
-											tile.Style(s.Hover(s.Background(hoverFill(t))))
-										}
-										tile.Children(func() {
-											iconCol := t.Text.Alpha(0.72)
-											if on {
-												iconCol = t.Accent
-											}
-											ui.Icon(itemDef.icon).Style(s.FontSize(15), s.TextColor(iconCol))
-											txt := ui.Text(label).Style(s.FontSize(12.5), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
-											if on {
-												txt.Style(s.FontWeight(s.Weight(500)))
-											}
-											if on {
-												ui.Icon(iconCheck).Style(s.FontSize(13), s.TextColor(t.Accent))
-											}
-										})
-										tile.OnClick(func() {
-											a.toggleToolbarItem(itemDef.id)
-										})
-									}
-									for pad := end - r; pad < gridCols; pad++ {
-										ui.Box().Key(fmt.Sprintf("pad-%s-%d-%d", g, r, pad)).Style(s.Basis(0), s.Grow(1))
-									}
-								})
-							}
-						})
-					}
-				})
-
-				// Footer
-				ui.Row().Style(s.Align(s.Center)).Children(func() {
-					ui.Spacer()
-					a.button("toolbar-done", i18n.T("完成"), sbtnPrimary, false).OnClick(func() {
-						a.toolbarModal.open = false
-					})
-				})
-			})
-		})
-	})
-}
-
-func toolbarChipStepBtn(key, symbol, label string, disabled bool, onClick func()) {
-	c := ui.Current()
-	t := c.Theme()
-	b := ui.Box().Key(key).Style(s.Width(20), s.Height(20)).Style(s.Radius(5), s.Align(s.Center), s.Justify(s.Center)).Focusable().Role(ui.RoleButton).
-		Label(label).Tooltip(label).Disabled(disabled)
-	over := hoverState(b)
-	col := s.Palette.Text.Alpha(0.68)
-	if disabled {
-		col = s.Palette.Text.Alpha(0.22)
-	} else {
-		b.Style(s.Cursor(s.CursorPointer))
-		b.Style(s.Hover(s.Background(hoverFill(t))))
-	}
-	b.Children(func() {
-		ui.Text(symbol).Style(s.FontSize(11.5), s.TextColor(func() s.Color {
-			if !disabled && over.Get() {
-				return s.Palette.Text
-			}
-			return col
-		}), s.NoWrap(true))
-	})
-	b.OnClick(func() {
-		if !disabled {
-			onClick()
 		}
 	})
 }

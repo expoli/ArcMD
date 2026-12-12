@@ -23,6 +23,27 @@ func newTestCLIConfig(t *testing.T) app.Config {
 	}
 }
 
+func TestPluginUpdateExitStatus(t *testing.T) {
+	for _, tc := range []struct {
+		failed, pending, code int
+	}{{0, 0, 0}, {1, 0, 1}, {0, 1, 1}} {
+		for _, asJSON := range []bool{false, true} {
+			var out bytes.Buffer
+			ctx := cliExecContext{stdout: &out, kv: &kvArgs{JSON: asJSON}}
+			summary := map[string]any{"failedCount": tc.failed, "confirmationCount": tc.pending}
+			if got := writePluginUpdateResult(ctx, summary, true); got != tc.code {
+				t.Fatalf("json=%v, result=%v: exit %d, want %d", asJSON, summary, got, tc.code)
+			}
+			if asJSON {
+				var reply app.ControlResponse
+				if err := json.Unmarshal(out.Bytes(), &reply); err != nil || reply.OK != (tc.code == 0) || reply.Result == nil {
+					t.Fatalf("unexpected JSON reply: %s", &out)
+				}
+			}
+		}
+	}
+}
+
 func TestDispatchCLIDesktopFallbackAndHelpVersion(t *testing.T) {
 	cfg := newTestCLIConfig(t)
 
@@ -420,10 +441,14 @@ func TestObsidianCLIEndToEndSpacesFilesDailyTasksGraphPropsTemplatesHistoryExpor
 		t.Fatalf("trash:restore failed (%d): %s", code, errStr)
 	}
 
-	// 13. Plugins list.
+	// 13. Plugins list & update check when empty.
 	out, errStr, code = runTestCLI(t, cfg, "", "plugins")
 	if code != 0 || !strings.Contains(out, "(no plugins installed)") {
 		t.Fatalf("plugins failed (%d): out=%q err=%q", code, out, errStr)
+	}
+	out, errStr, code = runTestCLI(t, cfg, "", "plugin:update", "check")
+	if code != 0 || !strings.Contains(out, "(no plugins installed)") {
+		t.Fatalf("plugin:update check failed (%d): out=%q err=%q", code, out, errStr)
 	}
 }
 
@@ -456,7 +481,7 @@ func TestCLIInstallSubcommandsAndCompletionsAndSkillDoc(t *testing.T) {
 		if code != 0 {
 			t.Fatalf("completion %s failed (%d): %s", sh, code, errStr)
 		}
-		for _, want := range []string{"daily:append", "property:set", "tasks", "export", "shell", "ask"} {
+		for _, want := range []string{"daily:append", "property:set", "tasks", "export", "shell", "ask", "plugin:update"} {
 			if !strings.Contains(out, want) {
 				t.Fatalf("completion %s missing command %q", sh, want)
 			}

@@ -3,6 +3,7 @@ package plugin
 import (
 	"archive/zip"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -15,7 +16,9 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 )
 
 // Index is the marketplace's registry: a static JSON file listing every
@@ -116,22 +119,186 @@ func InspectArchive(b []byte) (*Manifest, string, error) {
 	return man, hex.EncodeToString(sum[:]), nil
 }
 
+// CompareVersions compares two semantic versions (with optional leading "v").
+// It returns -1 if a < b, 0 if a == b, or 1 if a > b.
+func CompareVersions(a, b string) (int, error) {
+	pa, err := parseSemver(a)
+	if err != nil {
+		return 0, err
+	}
+	pb, err := parseSemver(b)
+	if err != nil {
+		return 0, err
+	}
+	for i := range 3 {
+		if c := compareVersionNumber(pa.core[i], pb.core[i]); c != 0 {
+			return c, nil
+		}
+	}
+	if len(pa.pre) == 0 && len(pb.pre) == 0 {
+		return 0, nil
+	}
+	if len(pa.pre) == 0 {
+		return 1, nil
+	}
+	if len(pb.pre) == 0 {
+		return -1, nil
+	}
+	n := min(len(pa.pre), len(pb.pre))
+	for i := range n {
+		if c := comparePreIdentifier(pa.pre[i], pb.pre[i]); c != 0 {
+			return c, nil
+		}
+	}
+	return cmp.Compare(len(pa.pre), len(pb.pre)), nil
+}
+
+// IsNewerVersion reports whether candidate is a valid semantic version strictly
+// greater than current.
+func IsNewerVersion(candidate, current string) bool {
+	cmp, err := CompareVersions(candidate, current)
+	return err == nil && cmp > 0
+}
+
+// AddedPermissions returns permissions present in next that are not in current,
+// preserving order and removing duplicates.
+func AddedPermissions(current, next []Permission) []Permission {
+	have := make(map[Permission]bool, len(current))
+	for _, p := range current {
+		have[p] = true
+	}
+	seen := make(map[Permission]bool, len(next))
+	var added []Permission
+	for _, p := range next {
+		if have[p] || seen[p] {
+			continue
+		}
+		seen[p] = true
+		added = append(added, p)
+	}
+	return added
+}
+
+type parsedSemver struct {
+	core [3]string
+	pre  []string
+}
+
+func parseSemver(raw string) (parsedSemver, error) {
+	s := strings.TrimPrefix(strings.TrimSpace(raw), "v")
+	if !versionPattern.MatchString(s) {
+		return parsedSemver{}, fmt.Errorf("plugin: invalid semantic version %q", raw)
+	}
+	s, _, _ = strings.Cut(s, "+")
+	coreStr, preStr, hasPre := strings.Cut(s, "-")
+	out := parsedSemver{core: [3]string(strings.Split(coreStr, "."))}
+	if hasPre {
+		out.pre = strings.Split(preStr, ".")
+	}
+	return out, nil
+}
+
+func comparePreIdentifier(a, b string) int {
+	numericA := a != "" && strings.Trim(a, "0123456789") == ""
+	numericB := b != "" && strings.Trim(b, "0123456789") == ""
+	switch {
+	case numericA && numericB:
+		return compareVersionNumber(a, b)
+	case numericA:
+		return -1
+	case numericB:
+		return 1
+	default:
+		return strings.Compare(a, b)
+	}
+}
+
+func compareVersionNumber(a, b string) int {
+	a, b = strings.TrimLeft(a, "0"), strings.TrimLeft(b, "0")
+	if c := cmp.Compare(len(a), len(b)); c != 0 {
+		return c
+	}
+	return strings.Compare(a, b)
+}
+
+// FetchArchive downloads l's zip archive over HTTPS, verifies its SHA-256 digest
+// and zip safety limits, and confirms the embedded manifest matches l.ID and l.Version.
+func FetchArchive(ctx context.Context, client *http.Client, l Listing) ([]byte, *Manifest, error) {
+	b, err := downloadPackage(ctx, client, l)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !strings.EqualFold(hexSum(b), l.SHA256) {
+		return nil, nil, fmt.Errorf("plugin: %s: the download's SHA-256 does not match the index", l.ID)
+	}
+	man, _, err := InspectArchive(b)
+	if err != nil {
+		return nil, nil, err
+	}
+	if man.ID != l.ID || man.Version != l.Version {
+		return nil, nil, fmt.Errorf("plugin: the package is %s %s, the index says %s %s", man.ID, man.Version, l.ID, l.Version)
+	}
+	return b, man, nil
+}
+
+func hexSum(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
 // Install downloads the listing's zip, checks its digest and manifest, and
 // unpacks it into the plugins folder, replacing an older version.
 func (m *Manager) Install(ctx context.Context, client *http.Client, l Listing) (*Installed, error) {
-	if !idPattern.MatchString(l.ID) {
-		return nil, fmt.Errorf("plugin: invalid id %q", l.ID)
-	}
-	b, err := get(ctx, client, l.Download, MaxPackageSize)
+	_, staged, err := m.PrepareDownload(ctx, client, l)
 	if err != nil {
 		return nil, err
 	}
-	return m.InstallArchive(b, l)
+	defer staged.Discard()
+	return staged.Commit()
+}
+
+func downloadPackage(ctx context.Context, client *http.Client, l Listing) ([]byte, error) {
+	if !idPattern.MatchString(l.ID) {
+		return nil, fmt.Errorf("plugin: invalid id %q", l.ID)
+	}
+	return get(ctx, client, l.Download, MaxPackageSize)
+}
+
+// PrepareDownload verifies a remote package and returns its bytes alongside
+// the staged installation so a later confirmation can reuse the same archive.
+func (m *Manager) PrepareDownload(ctx context.Context, client *http.Client, l Listing) ([]byte, *StagedInstall, error) {
+	b, err := downloadPackage(ctx, client, l)
+	if err != nil {
+		return nil, nil, err
+	}
+	staged, err := m.PrepareArchive(b, l)
+	return b, staged, err
 }
 
 // InstallArchive verifies b's SHA-256 digest against l.SHA256, validates the
 // archive entries and manifest against l.ID/l.Version, and installs it atomically.
 func (m *Manager) InstallArchive(b []byte, l Listing) (*Installed, error) {
+	staged, err := m.PrepareArchive(b, l)
+	if err != nil {
+		return nil, err
+	}
+	defer staged.Discard()
+	return staged.Commit()
+}
+
+// StagedInstall holds a verified, unpacked package until its caller has
+// checked the current installation and obtained any necessary permission.
+type StagedInstall struct {
+	Manifest *Manifest
+	manager  *Manager
+	id       string
+	mu       sync.Mutex
+	dir      string
+}
+
+// PrepareArchive verifies and unpacks a package without replacing the installed
+// version. The caller must Discard the staging directory on all return paths.
+func (m *Manager) PrepareArchive(b []byte, l Listing) (*StagedInstall, error) {
 	if !idPattern.MatchString(l.ID) {
 		return nil, fmt.Errorf("plugin: invalid id %q", l.ID)
 	}
@@ -142,10 +309,6 @@ func (m *Manager) InstallArchive(b []byte, l Listing) (*Installed, error) {
 	if !strings.EqualFold(hex.EncodeToString(sum[:]), l.SHA256) {
 		return nil, fmt.Errorf("plugin: %s: the download's SHA-256 does not match the index", l.ID)
 	}
-	return m.installZip(b, l)
-}
-
-func (m *Manager) installZip(b []byte, l Listing) (*Installed, error) {
 	zr, err := zip.NewReader(bytes.NewReader(b), int64(len(b)))
 	if err != nil {
 		return nil, fmt.Errorf("plugin: %s: %w", l.ID, err)
@@ -157,7 +320,20 @@ func (m *Manager) installZip(b []byte, l Listing) (*Installed, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer os.RemoveAll(staging)
+	payload := filepath.Join(staging, "package")
+	if err := os.Mkdir(payload, 0o755); err != nil {
+		os.Remove(staging)
+		return nil, err
+	}
+	man, err := unpackArchive(zr, payload, l)
+	if err != nil {
+		os.RemoveAll(staging)
+		return nil, err
+	}
+	return &StagedInstall{Manifest: man, manager: m, id: l.ID, dir: staging}, nil
+}
+
+func unpackArchive(zr *zip.Reader, staging string, l Listing) (*Manifest, error) {
 	var total int64
 	remaining := int64(MaxPackageSize)
 	for _, f := range zr.File {
@@ -178,6 +354,9 @@ func (m *Manager) installZip(b []byte, l Listing) (*Installed, error) {
 		if f.UncompressedSize64 > uint64(MaxPackageSize) {
 			return nil, fmt.Errorf("plugin: %s: the package unpacks to more than %d bytes", l.ID, MaxPackageSize)
 		}
+		if name == ManifestFile && f.UncompressedSize64 > 1<<20 {
+			return nil, fmt.Errorf("plugin: %s is too large", ManifestFile)
+		}
 		total += int64(f.UncompressedSize64)
 		if total > MaxPackageSize {
 			return nil, fmt.Errorf("plugin: %s: the package unpacks to more than %d bytes", l.ID, MaxPackageSize)
@@ -197,24 +376,84 @@ func (m *Manager) installZip(b []byte, l Listing) (*Installed, error) {
 	if man.ID != l.ID || man.Version != l.Version {
 		return nil, fmt.Errorf("plugin: the package is %s %s, the index says %s %s", man.ID, man.Version, l.ID, l.Version)
 	}
-	dir := filepath.Join(m.dir, l.ID)
-	old := dir + ".old"
-	os.RemoveAll(old)
-	if _, err := os.Stat(dir); err == nil {
-		if err := os.Rename(dir, old); err != nil {
-			return nil, err
-		}
+	return man, nil
+}
+
+// Discard releases the temporary files, including after a successful Commit.
+func (s *StagedInstall) Discard() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.dir != "" {
+		os.RemoveAll(s.dir)
+		s.dir = ""
 	}
-	if err := os.Rename(staging, dir); err != nil {
-		os.Rename(old, dir)
+}
+
+// Commit publishes the already unpacked plugin and preserves its enabled state.
+func (s *StagedInstall) Commit() (*Installed, error) {
+	return s.commit(nil)
+}
+
+// CommitUpdate replaces the installation whose version and permissions the
+// caller reviewed. Another process may have updated or removed it meanwhile.
+func (s *StagedInstall) CommitUpdate(previous *Manifest) (*Installed, error) {
+	if previous == nil {
+		return nil, errors.New("plugin: an update requires the previous manifest")
+	}
+	return s.commit(previous)
+}
+
+func (s *StagedInstall) commit(previous *Manifest) (*Installed, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.dir == "" {
+		return nil, errors.New("plugin: staged package is already closed")
+	}
+	dir := filepath.Join(s.manager.dir, s.id)
+	old := filepath.Join(s.dir, "previous")
+	moveErr := os.Rename(dir, old)
+	if moveErr != nil && !errors.Is(moveErr, os.ErrNotExist) {
+		return nil, moveErr
+	}
+	var err error
+	if previous != nil {
+		err = checkPreviousInstall(old, previous)
+	}
+	if err == nil {
+		err = os.Rename(filepath.Join(s.dir, "package"), dir)
+	}
+	if err != nil {
+		if moveErr == nil {
+			if restoreErr := os.Rename(old, dir); restoreErr != nil {
+				// Keep the backup available if another writer took the destination.
+				s.dir = ""
+				return nil, errors.Join(err, fmt.Errorf("plugin: previous installation kept at %s: %w", old, restoreErr))
+			}
+		}
 		return nil, err
 	}
-	os.RemoveAll(old)
+	os.RemoveAll(s.dir)
+	s.dir = ""
 	enabled := true
-	for _, d := range m.readSettings().Disabled {
-		enabled = enabled && d != l.ID
+	for _, d := range s.manager.readSettings().Disabled {
+		enabled = enabled && d != s.id
 	}
-	return &Installed{Manifest: man, Dir: dir, Enabled: enabled}, nil
+	return &Installed{Manifest: s.Manifest, Dir: dir, Enabled: enabled}, nil
+}
+
+func checkPreviousInstall(dir string, expected *Manifest) error {
+	data, err := os.ReadFile(filepath.Join(dir, ManifestFile))
+	if err != nil {
+		return err
+	}
+	m, err := ParseManifest(data)
+	if err != nil {
+		return err
+	}
+	if m.ID != expected.ID || m.Version != expected.Version || m.Runtime != expected.Runtime || !slices.Equal(m.Permissions, expected.Permissions) {
+		return fmt.Errorf("plugin: %s changed during the update", expected.ID)
+	}
+	return nil
 }
 
 func unpack(f *zip.File, dst string, remaining *int64) error {

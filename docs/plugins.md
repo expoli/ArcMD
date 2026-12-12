@@ -17,6 +17,32 @@ marketplace or install locally; a plugin may also give the agent tools of its ow
 This keeps the core small, lets features ship on their own schedule, and lets
 users choose what code, and which providers, touch their notes.
 
+## Selecting a catalog
+
+The Plugins page accepts one HTTPS index URL, saves it in `prefs.json` as
+`pluginRegistryURL`, and can restore the official default (an empty saved value).
+The CLI and GUI use the same source:
+
+```sh
+arcmd plugin:registry url=https://github.com/expoli/arcmd-plugins/releases/download/catalog/index.json
+arcmd plugin:registry json
+arcmd plugin:registry reset
+arcmd plugin:install source=dev.arcmd.publisher
+arcmd plugin:update check
+```
+
+Precedence is test override, `ARCMD_PLUGIN_REGISTRY`, saved preference, then the
+official catalog. The UI explains when the environment overrides the saved URL.
+HTTP URLs, missing hosts, userinfo, and fragments are rejected. Changing catalogs
+clears cached listings and queued updates; downloads from the previous catalog
+cannot commit afterwards. HTTPS, package hashes, manifest checks, and confirmation
+for additional permissions still apply to community plugins.
+
+Publisher plugins using rich-output (preview, clipboard, and file export) still
+require this fork's host support; configuring a catalog alone does not add those
+capabilities to upstream ArcMD. The fork retains version 0.8.4; identify its host
+capabilities by its source commit as well as its version.
+
 ## A plugin
 
 A plugin is a folder (distributed as a zip) with `arcmd-plugin.json` at its
@@ -74,16 +100,21 @@ Note: any setting with `"type": "secret"` requires `"secrets"` in `permissions`.
 
 ## Plugins don't draw
 
-ArcMD's UI is native, drawn by MyGo. Plugins never get a canvas or a
-webview: they **contribute** commands, panels and declarative settings,
+ArcMD's UI is native, drawn by MyGo. Plugins never control a canvas or a
+WebView: they **contribute** commands, panels and declarative settings,
 which ArcMD draws in its own style, and **answer** invocations with a `Response`:
 
 - `edits` — replacements in the open document, applied as one undo step
   (`document:write`);
 - `markdown` — shown in a sheet for a command or panel (`pluginMarkdownView`);
+- `preview` — a native parameter form and host-sanitized HTML preview (`ui:panel`);
+- `clipboard` — HTML and/or plain text copied through the host (`clipboard:write`);
+- `files` — bounded file outputs saved to a user-selected location (`ui:panel`);
 - `toast` — a short notification message;
 - `status` — an optional short status line surfaced on the plugin card.
 - For Cloud Sync's `sync-now`, `data.syncedSpaceIds` lists local space IDs whose file sync completed, including when another space or the shared index update failed. An empty array reports zero completed spaces. When an older plugin omits this field, a failed batch pull keeps all spaces whose individual result is unknown.
+
+See [插件富内容输出](plugin-rich-output.md) for the preview, clipboard and file schemas, limits, safety rules and validation commands.
 
 This keeps every plugin consistent with the Arc/Zen look, accessible, and
 unable to spoof ArcMD's own UI. Streaming (an AI reply arriving token by
@@ -125,6 +156,8 @@ Release & distribution model:
 ## The marketplace & Plugins UI
 
 Library › Plugins (`插件`) fetches the marketplace catalog on open, lists available official plugins alongside installed plugins, or lets users install any local `.zip` package (`Manager.InstallArchive`), inspect requested permissions before downloading/enabling, verify the archive SHA-256 digest automatically, toggle enable/disable, configure declarative settings, trigger commands (also available via `⌘K`), or uninstall cleanly.
+
+`arcmd plugin:update check` lists available catalog updates. Run `arcmd plugin:update` to install them. Updates that need new permissions stay pending until reviewed in Library › Plugins or granted individually, for example with `arcmd plugin:update id=dev.arcmd.cloud-sync allow=network`. Both text and JSON output return a nonzero exit status if any requested update fails or still needs confirmation.
 
 The marketplace registry format is a static `index.json`:
 

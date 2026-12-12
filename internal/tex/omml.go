@@ -18,7 +18,7 @@ func ToOMML(src string, display bool) (string, error) {
 		return "", errors.New("tex: empty math source")
 	}
 	p := &parser{src: src}
-	lines, err := p.lines(nil)
+	lines, err := p.lines(nil, p.list)
 	if err != nil {
 		return "", err
 	}
