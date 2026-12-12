@@ -74,16 +74,21 @@ Note: any setting with `"type": "secret"` requires `"secrets"` in `permissions`.
 
 ## Plugins don't draw
 
-ArcMD's UI is native, drawn by MyGo. Plugins never get a canvas or a
-webview: they **contribute** commands, panels and declarative settings,
+ArcMD's UI is native, drawn by MyGo. Plugins never control a canvas or a
+WebView: they **contribute** commands, panels and declarative settings,
 which ArcMD draws in its own style, and **answer** invocations with a `Response`:
 
 - `edits` — replacements in the open document, applied as one undo step
   (`document:write`);
 - `markdown` — shown in a sheet for a command or panel (`pluginMarkdownView`);
+- `preview` — a native parameter form and host-sanitized HTML preview (`ui:panel`);
+- `clipboard` — HTML and/or plain text copied through the host (`clipboard:write`);
+- `files` — bounded file outputs saved to a user-selected location (`ui:panel`);
 - `toast` — a short notification message;
 - `status` — an optional short status line surfaced on the plugin card.
 - For Cloud Sync's `sync-now`, `data.syncedSpaceIds` lists local space IDs whose file sync completed, including when another space or the shared index update failed. An empty array reports zero completed spaces. When an older plugin omits this field, a failed batch pull keeps all spaces whose individual result is unknown.
+
+See [插件富内容输出](plugin-rich-output.md) for the preview, clipboard and file schemas, limits, safety rules and validation commands.
 
 This keeps every plugin consistent with the Arc/Zen look, accessible, and
 unable to spoof ArcMD's own UI. Streaming (an AI reply arriving token by

@@ -220,6 +220,15 @@ func (a *App) windowContents(c *ui.Context, lookRev *ui.Signal[uint64]) {
 		return nil
 	}, a.pluginInstallConfirmView)
 	a.modalView(func() bool { return a.pluginsUI.sheet.open }, a.pluginMarkdownView)
+	modelView(a, func() struct {
+		Open     bool
+		Revision uint64
+	} {
+		return struct {
+			Open     bool
+			Revision uint64
+		}{a.pluginsUI.preview.open, a.pluginsUI.preview.revision}
+	}, a.pluginPreviewView)
 	a.modalView(func() bool { return a.gitChanges.open }, a.gitChangesView)
 	a.modalView(func() bool { return a.mergeUI.open }, a.mergeView)
 	a.modalView(func() bool { return a.unsaved.open }, a.unsavedPromptView)

@@ -2,6 +2,14 @@ package i18n
 
 // en translates the interface's messages into English, by their Chinese.
 var en = map[string]string{
+	"无效的插件导出文件": "Invalid plugin export file",
+	"插件预览":      "Plugin preview",
+	"刷新预览":      "Refresh preview",
+	"复制富文本":     "Copy rich text",
+	"导出 HTML":   "Export HTML",
+	"HTML 预览":   "HTML preview",
+	"导出文件":      "Export file",
+	"写入系统剪贴板":   "Write to the system clipboard",
 	"视图切换":      "View Controls",
 	"专注":        "Focus",
 	"源码":        "Source",
@@ -1385,14 +1393,15 @@ var en = map[string]string{
 	"切换自动更新官方插件":            "Toggle auto-update for official plugins",
 	"后台检查目录并自动更新无新增权限的官方插件": "Check the catalog in the background and auto-update official plugins without new permissions",
 	"开启后将在后台检查官方目录并自动更新无新增权限的已安装插件；若版本新增权限仍会提示确认。": "Check the official catalog in the background and automatically update installed plugins that do not add new permissions; updates adding permissions still ask for confirmation.",
-	"更新插件状态失败。%v":   "Couldn't update plugin status. %v",
-	"已卸载插件「%s」。":    "Uninstalled plugin “%s”.",
-	"卸载插件失败。%v":     "Couldn't uninstall plugin. %v",
-	"读取插件设置失败。%v":   "Couldn't load plugin settings. %v",
-	"插件「%s」执行失败。%v": "Plugin “%s” failed. %v",
-	"：设置…":          ": Settings…",
-	"移除 ":           "Remove ",
-	"保存 ":           "Save ",
+	"更新插件状态失败。%v":     "Couldn't update plugin status. %v",
+	"已卸载插件「%s」。":      "Uninstalled plugin “%s”.",
+	"卸载插件失败。%v":       "Couldn't uninstall plugin. %v",
+	"读取插件设置失败。%v":     "Couldn't load plugin settings. %v",
+	"插件「%s」执行失败。%v":   "Plugin “%s” failed. %v",
+	"：设置…":            ": Settings…",
+	"移除 ":             "Remove ",
+	"保存 ":             "Save ",
+	"显示面板和预览，导出文件需确认": "Show panels and previews; export files with confirmation",
 
 	// Cloud Sync plugin manifest & labels
 	"云端同步": "Cloud Sync",

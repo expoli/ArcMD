@@ -56,6 +56,9 @@ type Range struct {
 
 // Response is what a plugin asks ArcMD to do.
 type Response struct {
+	Preview   *Preview   `json:"preview,omitempty"`
+	Clipboard *Clipboard `json:"clipboard,omitempty"`
+	Files     []File     `json:"files,omitempty"`
 	// Edits change the open document (document:write), as one undo step.
 	Edits []Edit `json:"edits,omitempty"`
 	// Markdown is shown in the panel invoked, or in a sheet for a command.
