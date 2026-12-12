@@ -58,6 +58,9 @@ type pluginState struct {
 	sheet       pluginSheetState
 
 	catalogRevision    uint64
+	registryGeneration uint64
+	registryDraft      string
+	registryDraftReady bool
 	registryURL        string
 	remoteCatalog      []plugin.Listing
 	registryLoading    bool
@@ -392,6 +395,9 @@ func (a *App) pluginRegistryURL() string {
 	if u := strings.TrimSpace(os.Getenv("ARCMD_PLUGIN_REGISTRY")); u != "" {
 		return u
 	}
+	if a.prefs != nil && strings.TrimSpace(a.prefs.PluginRegistryURL) != "" {
+		return strings.TrimSpace(a.prefs.PluginRegistryURL)
+	}
 	if a.win != nil {
 		return defaultPluginRegistryURL
 	}
@@ -414,7 +420,11 @@ func (a *App) fetchPluginRegistry(force bool) {
 	if client == nil {
 		client = &http.Client{Timeout: 30 * time.Second}
 	}
+	generation := a.pluginsUI.registryGeneration
 	finish := func(idx *plugin.Index, err error) {
+		if generation != a.pluginsUI.registryGeneration || regURL != a.pluginRegistryURL() {
+			return
+		}
 		a.pluginsUI.catalogRevision++
 		defer a.modelChanged()
 		a.pluginsUI.registryLoading = false
@@ -530,6 +540,8 @@ func (a *App) libraryPlugins() {
 		}
 	})
 
+	a.pluginRegistryControls()
+
 	type listKey struct {
 		query, failure string
 		revision       uint64
@@ -617,7 +629,7 @@ func (a *App) pluginList(query string, t *ui.Theme, ink style.Color) {
 			}
 		}
 		if hasCatalogSection {
-			ui.Text(i18n.T("官方插件")).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(ink.Alpha(0.6)), style.Padding(6, 4, 0, 4))
+			ui.Text(a.pluginCatalogTitle()).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(ink.Alpha(0.6)), style.Padding(6, 4, 0, 4))
 			for _, listing := range shownRemote {
 				a.remoteCatalogPluginCard(listing)
 			}
@@ -637,11 +649,11 @@ func (a *App) pluginList(query string, t *ui.Theme, ink style.Color) {
 			pluginGlassCard("plugin-auto-update").Children(func() {
 				ui.Row().Style(style.Gap(10), style.Align(style.Center)).Children(func() {
 					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1.5)).Children(func() {
-						ui.Text(i18n.T("自动更新官方插件")).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(ink.Alpha(0.9)))
-						ui.Text(i18n.T("后台检查目录并自动更新无新增权限的官方插件")).Style(style.FontSize(11.5), style.LineHeight(1.4), style.TextColor(ink.Alpha(0.58)))
+						ui.Text(i18n.T("自动更新插件")).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(ink.Alpha(0.9)))
+						ui.Text(i18n.T("后台检查所选目录并自动更新无新增权限的插件")).Style(style.FontSize(11.5), style.LineHeight(1.4), style.TextColor(ink.Alpha(0.58)))
 					})
 					auto := ui.NewSignal(a.prefs.AutoUpdatePlugins)
-					ui.Switch(auto, "").Key("toggle-plugin-auto-update").Label(i18n.T("切换自动更新官方插件")).OnChange(func() {
+					ui.Switch(auto, "").Key("toggle-plugin-auto-update").Label(i18n.T("切换自动更新插件")).OnChange(func() {
 						a.toggleAutoUpdatePlugins()
 					})
 				})
@@ -945,6 +957,7 @@ func (a *App) pluginHTTPClient(timeout time.Duration) *http.Client {
 // Prepare the package off the window thread. Only the permission decision and
 // final directory rename belong on the UI thread.
 func (a *App) preparePluginInstall(listing plugin.Listing, archive []byte, finish func([]byte, *plugin.StagedInstall, error)) {
+	generation := a.pluginsUI.registryGeneration
 	mgr, client := a.plugins, a.pluginHTTPClient(60*time.Second)
 	ctx := a.pluginsUI.runCtx
 	if ctx == nil {
@@ -970,7 +983,7 @@ func (a *App) preparePluginInstall(listing plugin.Listing, archive []byte, finis
 				}
 				defer staged.Discard()
 			}
-			if ctx.Err() == nil {
+			if ctx.Err() == nil && generation == a.pluginsUI.registryGeneration {
 				finish(archive, staged, err)
 			}
 		}
@@ -1095,7 +1108,7 @@ func (a *App) toggleAutoUpdatePlugins() {
 	}
 }
 
-// pluginUpdateTick checks the official plugin catalog on launch and
+// pluginUpdateTick checks the selected plugin catalog on launch and
 // periodically while AutoUpdatePlugins is enabled.
 func (a *App) pluginUpdateTick() {
 	// Only one manual download or confirmation owns the dialog at a time.

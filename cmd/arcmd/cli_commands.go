@@ -1451,6 +1451,25 @@ func handlePluginInstall(ctx cliExecContext) int {
 	return 0
 }
 
+func handlePluginRegistry(ctx cliExecContext) int {
+	params := map[string]any{}
+	if value := ctx.kv.get("url"); value != "" {
+		params["url"] = value
+	}
+	if ctx.kv.flag("reset") {
+		params["reset"] = true
+	}
+	res, live, code := execControlAction(ctx, "plugin.registry", params)
+	if code != 0 {
+		return code
+	}
+	if ctx.kv.JSON {
+		return writeControlJSON(ctx, res, live)
+	}
+	fmt.Fprintln(ctx.stdout, strVal(normalizeMap(res), "effectiveURL"))
+	return 0
+}
+
 func handlePluginUpdate(ctx cliExecContext) int {
 	params := map[string]any{}
 	if id := strings.TrimSpace(ctx.kv.get("id")); id != "" {
@@ -2559,6 +2578,16 @@ func buildCLIRegistry() []CommandSpec {
 			Examples:    []string{`arcmd plugin:install source="dev.arcmd.image-host"`, `arcmd plugin:install source="./my-plugin.zip"`},
 			NoSpaceHint: true,
 			Handler:     handlePluginInstall,
+		},
+		{
+			Name:        "plugin:registry",
+			Category:    "Plugins",
+			Summary:     "Query or save the plugin catalog URL",
+			Usage:       "plugin:registry [url=<https-url>] [reset] [json]",
+			Params:      []ParamSpec{{Name: "url", ValueHint: "<https-url>", Description: "HTTPS catalog index URL"}},
+			Flags:       []FlagSpec{{Name: "reset", Description: "Restore the official catalog"}, {Name: "json", Description: "Output structured JSON"}},
+			NoSpaceHint: true,
+			Handler:     handlePluginRegistry,
 		},
 		{
 			Name:     "plugin:update",

@@ -1290,7 +1290,7 @@ func (a *App) settingsUpdates(pal settingsLook) {
 	})
 	settingsDivider(pal)
 	autoPlugins := a.prefs.AutoUpdatePlugins
-	settingsToggleRow(pal, "auto-update-plugins", i18n.T("自动更新官方插件"), i18n.T("开启后将在后台检查官方目录并自动更新无新增权限的已安装插件；若版本新增权限仍会提示确认。"), &autoPlugins, func() {
+	settingsToggleRow(pal, "auto-update-plugins", i18n.T("自动更新插件"), i18n.T("后台检查所选目录并自动更新无新增权限的插件"), &autoPlugins, func() {
 		a.toggleAutoUpdatePlugins()
 	})
 	settingsDivider(pal)

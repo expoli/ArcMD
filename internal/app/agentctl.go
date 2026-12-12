@@ -189,6 +189,8 @@ func (a *App) handleControl(req ControlRequest) (any, error) {
 		return a.ctlHistoryRestore(req.Params)
 	case "export.doc":
 		return a.ctlExportDoc(req.Params)
+	case "plugin.registry":
+		return a.ctlPluginRegistry(req.Params)
 	case "plugin.list":
 		return a.ctlPluginList(req.Params)
 	case "plugin.info":

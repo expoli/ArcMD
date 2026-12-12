@@ -131,7 +131,9 @@ type Prefs struct {
 	// a check finds one. When false (default), ArcMD notifies the user first
 	// and downloads only after they confirm in the update dialog.
 	AutoDownloadUpdate bool `json:"autoDownloadUpdate,omitempty"`
-	// AutoUpdatePlugins checks the official plugin catalog in the background
+	// PluginRegistryURL overrides the catalog; empty uses the official catalog.
+	PluginRegistryURL string `json:"pluginRegistryURL,omitempty"`
+	// AutoUpdatePlugins checks the selected plugin catalog in the background
 	// and automatically installs newer versions of installed plugins that do
 	// not request additional permissions.
 	AutoUpdatePlugins bool `json:"autoUpdatePlugins,omitempty"`

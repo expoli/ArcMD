@@ -2153,7 +2153,7 @@ func TestPluginAutoUpdatePreferenceAndBackgroundCheck(t *testing.T) {
 	}
 
 	// Enable AutoUpdatePlugins via UI switch -> immediately checks and updates v0.1.1 -> v0.2.3.
-	if err := tt.Click("切换自动更新官方插件"); err != nil {
+	if err := tt.Click("切换自动更新插件"); err != nil {
 		t.Fatal(err)
 	}
 	settle(tt)
