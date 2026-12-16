@@ -276,6 +276,15 @@ func (a *App) pluginDialogs() {
 		return nil
 	}, a.pluginInstallConfirmView)
 	a.modalView(func() bool { return a.pluginsUI.sheet.open }, a.pluginMarkdownView)
+	modelView(a, func() struct {
+		Open     bool
+		Revision uint64
+	} {
+		return struct {
+			Open     bool
+			Revision uint64
+		}{a.pluginsUI.preview.open, a.pluginsUI.preview.revision}
+	}, a.pluginPreviewView)
 }
 
 type windowPointer struct {

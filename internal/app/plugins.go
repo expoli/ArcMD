@@ -43,6 +43,7 @@ type pluginState struct {
 	host                   *plugin.WASMHost
 	cfg                    *plugin.ConfigStore
 	instances              map[string]plugin.Instance
+	instanceEpochs         map[string]*pluginInstanceEpoch
 	startInstance          func(p *plugin.Installed) (plugin.Instance, error)
 	cachedConfigs          map[string]map[string]any
 	httpClient             *http.Client
@@ -55,9 +56,13 @@ type pluginState struct {
 	enabledBufs map[string]*bool
 	install     pluginInstallState
 	settings    pluginSettingsState
+	preview     pluginPreviewState
 	sheet       pluginSheetState
 
 	catalogRevision    uint64
+	registryGeneration uint64
+	registryDraft      string
+	registryDraftReady bool
 	registryURL        string
 	remoteCatalog      []plugin.Listing
 	registryLoading    bool
@@ -75,6 +80,21 @@ type pluginState struct {
 
 	pickFile func(done func(path string))
 	pickDir  func(done func(path string))
+}
+
+// pluginInstanceEpoch identifies a host-managed lifetime without comparing Instance
+// values, which may contain maps or functions. It must have nonzero size so distinct
+// live tokens have distinct addresses.
+type pluginInstanceEpoch struct{ marker byte }
+
+func (a *App) pluginInstanceEpoch(id string) *pluginInstanceEpoch {
+	if a.pluginsUI.instanceEpochs == nil {
+		a.pluginsUI.instanceEpochs = map[string]*pluginInstanceEpoch{}
+	}
+	if a.pluginsUI.instanceEpochs[id] == nil {
+		a.pluginsUI.instanceEpochs[id] = &pluginInstanceEpoch{}
+	}
+	return a.pluginsUI.instanceEpochs[id]
 }
 
 type pendingPullInfo struct {
@@ -189,6 +209,7 @@ func (a *App) initPlugins() {
 	dataDir := filepath.Join(a.cfg.ConfigDir, "plugins-data")
 	a.pluginsUI.cfg = &plugin.ConfigStore{Dir: dataDir}
 	a.pluginsUI.instances = map[string]plugin.Instance{}
+	a.pluginsUI.instanceEpochs = nil
 	a.pluginsUI.cachedConfigs = map[string]map[string]any{}
 	a.pluginsUI.status = map[string]*pluginRunState{}
 	a.pluginsUI.enabledBufs = map[string]*bool{}
@@ -223,6 +244,8 @@ func (a *App) ensureWASMHost() (*plugin.WASMHost, error) {
 }
 
 func (a *App) closePlugins() {
+	a.pluginsUI.instanceEpochs = nil
+	a.pluginsUI.preview = pluginPreviewState{}
 	if a.pluginsUI.runCancel != nil {
 		a.pluginsUI.runCancel()
 		a.pluginsUI.runCancel = nil
@@ -277,15 +300,19 @@ func (a *App) syncPluginInstances() {
 			active[p.Manifest.ID] = true
 		}
 	}
-	for id, inst := range a.pluginsUI.instances {
+	for id := range a.pluginsUI.instances {
 		if !active[id] {
-			_ = inst.Close()
-			delete(a.pluginsUI.instances, id)
+			a.closePluginInstance(id)
 		}
 	}
 }
 
 func (a *App) closePluginInstance(id string) {
+	delete(a.pluginsUI.instanceEpochs, id)
+	if p := a.pluginsUI.preview.installed; p != nil && p.Manifest.ID == id {
+		a.pluginsUI.preview = pluginPreviewState{}
+		a.modelChanged()
+	}
 	if inst, ok := a.pluginsUI.instances[id]; ok {
 		_ = inst.Close()
 		delete(a.pluginsUI.instances, id)
@@ -328,6 +355,8 @@ func (a *App) ensurePluginInstance(p *plugin.Installed) (plugin.Instance, error)
 		a.pluginsUI.instances = map[string]plugin.Instance{}
 	}
 	a.pluginsUI.instances[p.Manifest.ID] = inst
+	delete(a.pluginsUI.instanceEpochs, p.Manifest.ID)
+	a.pluginInstanceEpoch(p.Manifest.ID)
 	return inst, nil
 }
 
@@ -353,7 +382,7 @@ func (a *App) pluginConfig(p *plugin.Installed) map[string]any {
 }
 
 func (a *App) pluginModalOpen() bool {
-	return a.pluginsUI.install.open || a.pluginsUI.settings.open || a.pluginsUI.sheet.open || a.gitChanges.open || a.mergeUI.open
+	return a.pluginsUI.install.open || a.pluginsUI.settings.open || a.pluginsUI.sheet.open || a.pluginsUI.preview.open || a.gitChanges.open || a.mergeUI.open
 }
 
 func pluginIconSVG(name string) *ui.SVG {
@@ -375,6 +404,9 @@ func (a *App) pluginRegistryURL() string {
 	}
 	if u := strings.TrimSpace(os.Getenv("ARCMD_PLUGIN_REGISTRY")); u != "" {
 		return u
+	}
+	if a.prefs != nil && strings.TrimSpace(a.prefs.PluginRegistryURL) != "" {
+		return strings.TrimSpace(a.prefs.PluginRegistryURL)
 	}
 	if a.win != nil {
 		return defaultPluginRegistryURL
@@ -398,7 +430,11 @@ func (a *App) fetchPluginRegistry(force bool) {
 	if client == nil {
 		client = &http.Client{Timeout: 30 * time.Second}
 	}
+	generation := a.pluginsUI.registryGeneration
 	finish := func(idx *plugin.Index, err error) {
+		if generation != a.pluginsUI.registryGeneration || regURL != a.pluginRegistryURL() {
+			return
+		}
 		a.pluginsUI.catalogRevision++
 		defer a.modelChanged()
 		a.pluginsUI.registryLoading = false
@@ -450,8 +486,10 @@ func pluginPermissionLabel(perm plugin.Permission) string {
 		return i18n.T("访问网络")
 	case plugin.PermSecrets:
 		return i18n.T("在本机凭据目录读写密码与密钥")
+	case plugin.PermClipboardWrite:
+		return i18n.T("写入系统剪贴板")
 	case plugin.PermUIPanel:
-		return i18n.T("在界面中显示扩展面板")
+		return i18n.T("显示面板和预览，导出文件需确认")
 	default:
 		if desc, ok := plugin.Permissions[perm]; ok {
 			return i18n.T(desc)
@@ -516,6 +554,8 @@ func (a *App) libraryPlugins() {
 			})
 		}
 	})
+
+	a.pluginRegistryControls()
 
 	type listKey struct {
 		query, failure string
@@ -604,7 +644,7 @@ func (a *App) pluginList(query string, t *ui.Theme, ink style.Color) {
 			}
 		}
 		if hasCatalogSection {
-			ui.Text(i18n.T("官方插件")).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(ink.Alpha(0.6)), style.Padding(6, 4, 0, 4))
+			ui.Text(a.pluginCatalogTitle()).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(ink.Alpha(0.6)), style.Padding(6, 4, 0, 4))
 			for _, listing := range shownRemote {
 				a.remoteCatalogPluginCard(listing)
 			}
@@ -624,11 +664,11 @@ func (a *App) pluginList(query string, t *ui.Theme, ink style.Color) {
 			pluginGlassCard("plugin-auto-update").Children(func() {
 				ui.Row().Style(style.Gap(10), style.Align(style.Center)).Children(func() {
 					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1.5)).Children(func() {
-						ui.Text(i18n.T("自动更新官方插件")).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(ink.Alpha(0.9)))
-						ui.Text(i18n.T("后台检查目录并自动更新无新增权限的官方插件")).Style(style.FontSize(11.5), style.LineHeight(1.4), style.TextColor(ink.Alpha(0.58)))
+						ui.Text(i18n.T("自动更新插件")).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(ink.Alpha(0.9)))
+						ui.Text(i18n.T("后台检查所选目录并自动更新无新增权限的插件")).Style(style.FontSize(11.5), style.LineHeight(1.4), style.TextColor(ink.Alpha(0.58)))
 					})
 					auto := ui.NewSignal(a.prefs.AutoUpdatePlugins)
-					ui.Switch(auto, "").Key("toggle-plugin-auto-update").Label(i18n.T("切换自动更新官方插件")).OnChange(func() {
+					ui.Switch(auto, "").Key("toggle-plugin-auto-update").Label(i18n.T("切换自动更新插件")).OnChange(func() {
 						a.toggleAutoUpdatePlugins()
 					})
 				})
@@ -944,6 +984,7 @@ func (a *App) pluginHTTPClient(timeout time.Duration) *http.Client {
 // Prepare the package off the window thread. Only the permission decision and
 // final directory rename belong on the UI thread.
 func (a *App) preparePluginInstall(listing plugin.Listing, archive []byte, finish func([]byte, *plugin.StagedInstall, error)) {
+	generation := a.pluginsUI.registryGeneration
 	mgr, client := a.plugins, a.pluginHTTPClient(60*time.Second)
 	ctx := a.pluginsUI.runCtx
 	if ctx == nil {
@@ -969,7 +1010,7 @@ func (a *App) preparePluginInstall(listing plugin.Listing, archive []byte, finis
 				}
 				defer staged.Discard()
 			}
-			if ctx.Err() == nil {
+			if ctx.Err() == nil && generation == a.pluginsUI.registryGeneration {
 				finish(archive, staged, err)
 			}
 		}
@@ -1105,7 +1146,7 @@ func (a *App) toggleAutoUpdatePlugins() {
 	}
 }
 
-// pluginUpdateTick checks the official plugin catalog on launch and
+// pluginUpdateTick checks the selected plugin catalog on launch and
 // periodically while AutoUpdatePlugins is enabled.
 func (a *App) pluginUpdateTick() {
 	// Only one manual download or confirmation owns the dialog at a time.
@@ -1344,7 +1385,7 @@ func (a *App) openPluginSettings(id string) {
 					ss.secretSuffix[f.ID] = lastRunes(string(raw), 4)
 				}
 			}
-		case "string", "select":
+		case "string", "textarea", "select":
 			s := fmt.Sprint(vals[f.ID])
 			if vals[f.ID] == nil {
 				s = ""
@@ -1394,7 +1435,7 @@ func (a *App) savePluginSettings() bool {
 	}
 	for _, f := range p.Manifest.Contributes.Settings {
 		switch f.Type {
-		case "string", "select":
+		case "string", "textarea", "select":
 			if ptr := ss.strBufs[f.ID]; ptr != nil {
 				ss.values[f.ID] = *ptr
 			}
@@ -1858,6 +1899,22 @@ func (a *App) pluginSettingRow(f plugin.SettingField) {
 			})
 		})
 
+	case "textarea":
+		ptr := ss.strBufs[f.ID]
+		if ptr == nil {
+			value := ""
+			ptr = &value
+			ss.strBufs[f.ID] = ptr
+		}
+		ui.Column().Key("fld-"+f.ID).Style(style.Padding(10, 12), style.Gap(6)).Children(func() {
+			ui.Text(label)
+			if note != "" {
+				ui.Text(note)
+			}
+			draft := ui.NewSignal(*ptr)
+			ui.TextArea(draft).Lines(4, 8).Placeholder(i18n.T(f.Placeholder)).Label(label).OnChange(func() { *ptr = draft.Peek(); a.savePluginSettings() })
+		})
+
 	case "string":
 		ptr := ss.strBufs[f.ID]
 		if ptr == nil {
@@ -2074,6 +2131,10 @@ func (a *App) editorPluginMenuItems(hasSelection bool, run func(func())) []edito
 }
 
 func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[string]any, quiet bool) {
+	a.runPluginCommandContext(p, cmdID, args, quiet, nil)
+}
+
+func (a *App) runPluginCommandContext(p *plugin.Installed, cmdID string, args map[string]any, quiet bool, snapshot *plugin.Request, capturedSpaces ...[]plugin.SpaceSnapshot) {
 	if p == nil || p.Manifest == nil {
 		return
 	}
@@ -2158,6 +2219,11 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 		}
 	}
 
+	if snapshot != nil {
+		req.ActiveSpace = snapshot.ActiveSpace
+		req.Document = snapshot.Document
+	}
+
 	var snapshots []plugin.SpaceSnapshot
 	for _, sp := range a.state.Spaces {
 		if sp.IsExternal() || sp.Root == "" {
@@ -2186,6 +2252,9 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 			DocSubdirAssets: sp.DocSubdirAssets,
 			AssetsDirName:   sp.AssetsDirName,
 		})
+	}
+	if len(capturedSpaces) > 0 {
+		snapshots = capturedSpaces[0]
 	}
 	dirty := map[plugin.SpaceFileKey]bool{}
 	for _, d := range a.residentDocuments() {
@@ -2230,12 +2299,20 @@ func (a *App) runPluginCommand(p *plugin.Installed, cmdID string, args map[strin
 	st.err = ""
 
 	discoveryGen := a.pluginsUI.settings.remoteSpacesGen
+	instanceEpoch := a.pluginInstanceEpoch(p.Manifest.ID)
 	finish := func(resp *plugin.Response, err error) {
+		defer a.modelChanged()
 		st.busy = false
 		st.busyCmd = ""
 		st.busyLabel = ""
 		defer a.runQueuedPluginSync(p.Manifest.ID, st)
 		showDiscovery := p.Manifest.ID == cloudSyncPluginID && cmdID == "test-connection" && a.cloudDiscoveryCurrent(discoveryGen)
+		if err == nil && a.pluginsUI.instanceEpochs[p.Manifest.ID] == instanceEpoch && p.Enabled {
+			err = a.applyPluginRichResponse(p, req, resp)
+			if err == nil && resp != nil && (resp.Preview != nil || len(resp.Files) > 0) {
+				a.pluginsUI.preview.spaces = snapshots
+			}
+		}
 		if err != nil {
 			st.err = err.Error()
 			if isPull {

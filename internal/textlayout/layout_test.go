@@ -2,6 +2,7 @@ package textlayout
 
 import (
 	"bytes"
+	"image/color"
 	"testing"
 
 	"github.com/egoist/mygo/style"
@@ -247,4 +248,56 @@ func TestHighlightRectsBridgesPaddedSpans(t *testing.T) {
 	if len(disjoint) != 2 {
 		t.Fatalf("disjoint out-of-order HighlightRects = %+v, want 2 separate rects", disjoint)
 	}
+}
+
+func TestHuggingBackgroundAroundEmojiStaysWithinLineHeight(t *testing.T) {
+	pillBg := style.Hex("#D8E0F0")
+	spans := []ui.Span{
+		{Text: "("},
+		{Text: "✅ Done", Style: style.Of(style.Font("monospace"), style.FontSize(14), style.Background(pillBg), style.Radius(4))},
+		{Text: ", "},
+		{Text: "🔵 Running", Style: style.Of(style.Font("monospace"), style.FontSize(14), style.Background(pillBg), style.Radius(4))},
+		{Text: ")"},
+	}
+
+	const drawX, drawY = 20, 140
+	white := color.RGBA{R: 255, G: 255, B: 255, A: 255}
+	assertCleanBand := func(name string, drawFn func(l *TextLayout, p *ui.Painter, x, y float32)) {
+		t.Helper()
+		l := ShapeRichText(spans, style.FontSize(16), 360)
+		tt := ui.NewTester(func() {
+			ui.Box().Style(style.Width(400), style.Height(240), style.Background(style.RGB(255, 255, 255))).Draw(func(p *ui.Painter, r ui.Rect) {
+				drawFn(l, p, r.X+drawX, r.Y+drawY)
+			})
+		}, 400, 240)
+		tt.Frame()
+
+		img := tt.Image()
+		for _, y := range []int{60, 100, 120, 175, 195} {
+			for x := 0; x < 400; x++ {
+				if got := img.RGBAAt(x, y); got != white {
+					t.Fatalf("%s: expected clean white outside line band at (%d,%d), got %+v (oversized emoji pill regression)", name, x, y, got)
+				}
+			}
+		}
+
+		foundPill := false
+		for x := drawX; x < 360; x++ {
+			if got := img.RGBAAt(x, drawY+10); got.R == 0xD8 && got.G == 0xE0 && got.B == 0xF0 {
+				foundPill = true
+				break
+			}
+		}
+		if !foundPill {
+			t.Fatalf("%s: expected inline rounded background pill #D8E0F0 painted inside line band", name)
+		}
+	}
+
+	assertCleanBand("Draw", func(l *TextLayout, p *ui.Painter, x, y float32) {
+		l.Draw(p, x, y, style.RGB(20, 20, 20))
+	})
+	assertCleanBand("DrawBackgrounds+DrawForeground", func(l *TextLayout, p *ui.Painter, x, y float32) {
+		l.DrawBackgrounds(p, x, y)
+		l.DrawForeground(p, x, y, style.RGB(20, 20, 20))
+	})
 }
