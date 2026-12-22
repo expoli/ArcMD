@@ -51,16 +51,18 @@ type spanBackground struct {
 	radius        float32
 	pad           style.Edges
 	baselineShift float32
+	wantSize      float32
 	hugs          bool
 	padded        bool
 }
 
 type TextLayout struct {
-	geometry caretGeometry
-	spans    []ui.Span
-	units    []int // rune -> UTF-16, omitted when they coincide
-	length   int   // runes
-	plain    bool
+	geometry     caretGeometry
+	spans        []ui.Span
+	units        []int // rune -> UTF-16, omitted when they coincide
+	length       int   // runes
+	plain        bool
+	baseFontSize float32
 
 	bgOnce  bool
 	bgReady bool
@@ -97,7 +99,20 @@ func ShapeRichTextWith(spans []ui.Span, font style.Attr, shape ui.TextShape) *Te
 			break
 		}
 	}
-	l := &TextLayout{geometry: geometry, spans: slices.Clone(spans), length: len(geometry.Runes), plain: plain}
+	var baseFontSize float32
+	if !plain {
+		baseFontSize = style.Resolve(font).FontSize()
+		if baseFontSize <= 0 {
+			baseFontSize = 14
+		}
+	}
+	l := &TextLayout{
+		geometry:     geometry,
+		spans:        slices.Clone(spans),
+		length:       len(geometry.Runes),
+		plain:        plain,
+		baseFontSize: baseFontSize,
+	}
 	for i, r := range geometry.Runes {
 		if r <= 0xffff {
 			continue
@@ -331,6 +346,17 @@ func (l *TextLayout) Objects() []Object {
 	return out
 }
 
+func (l *TextLayout) spanAt(cluster int) int {
+	if cluster < 0 {
+		return -1
+	}
+	k := sort.SearchInts(l.bgEnds, cluster+1)
+	if k >= len(l.bgSpecs) {
+		return -1
+	}
+	return k
+}
+
 func (l *TextLayout) initBackgrounds() {
 	if l == nil || l.plain || l.bgOnce {
 		return
@@ -383,12 +409,20 @@ func (l *TextLayout) initBackgrounds() {
 		padded := pad.IsSet() && (pad.Top > 0 || pad.Right > 0 || pad.Bottom > 0 || pad.Left > 0)
 		rad := res.Radius()
 		hugs := rad > 0 || padded
+		wantSize := res.FontSize()
+		if wantSize <= 0 {
+			wantSize = l.baseFontSize
+		}
+		if wantSize <= 0 {
+			wantSize = 14
+		}
 		specs[i] = spanBackground{
 			bg:            bg,
 			textBg:        textBg,
 			radius:        rad,
 			pad:           pad,
 			baselineShift: res.BaselineShift(),
+			wantSize:      wantSize,
 			hugs:          hugs,
 			padded:        padded,
 		}
@@ -459,13 +493,6 @@ func (l *TextLayout) DrawBackgrounds(p *ui.Painter, x, y float32) {
 	if !l.bgHugs {
 		return
 	}
-	spanAt := func(cluster int) int {
-		k := sort.SearchInts(l.bgEnds, cluster+1)
-		if k >= len(l.bgSpecs) {
-			return -1
-		}
-		return k
-	}
 	canMergeHug := func(a, b int) bool {
 		if a == b {
 			return true
@@ -478,17 +505,32 @@ func (l *TextLayout) DrawBackgrounds(p *ui.Painter, x, y float32) {
 			sb.bg.IsSet() && sb.hugs && !sb.padded &&
 			sa.bg == sb.bg && sa.radius == sb.radius && sa.baselineShift == sb.baselineShift
 	}
+	// Work around Linux bitmap emoji fonts (e.g. Noto Color Emoji reporting
+	// its 109px strike size via pango_font_describe_with_absolute_size)
+	// inflating hugging-background height in Painter.TextSpans (egoist/mygo#3729).
+	clampGlyphSize := func(k int, gSize float32) float32 {
+		if k >= 0 {
+			if want := l.bgSpecs[k].wantSize; want > 0 && gSize > want*1.5 {
+				return want
+			}
+		}
+		return gSize
+	}
 	for li := range nat.Lines {
 		line := &nat.Lines[li]
 		gs := line.Glyphs
 		for i := 0; i < len(gs); {
-			k := spanAt(gs[i].Cluster)
+			k := l.spanAt(gs[i].Cluster)
 			x0, x1 := float32(math.MaxFloat32), float32(-math.MaxFloat32)
-			size := gs[i].Size
+			size := clampGlyphSize(k, gs[i].Size)
 			j := i
-			for ; j < len(gs) && canMergeHug(k, spanAt(gs[j].Cluster)) && gs[j].RTL == gs[i].RTL; j++ {
+			for ; j < len(gs); j++ {
+				kj := l.spanAt(gs[j].Cluster)
+				if !canMergeHug(k, kj) || gs[j].RTL != gs[i].RTL {
+					break
+				}
 				x0, x1 = min(x0, gs[j].X), max(x1, gs[j].X+gs[j].Advance)
-				size = max(size, gs[j].Size)
+				size = max(size, clampGlyphSize(kj, gs[j].Size))
 			}
 			if k >= 0 {
 				spec := &l.bgSpecs[k]
