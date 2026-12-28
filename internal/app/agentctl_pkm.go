@@ -3086,10 +3086,11 @@ func (a *App) ctlPluginUpdate(ctx context.Context, raw []byte) (any, error) {
 		}
 	}
 	type source struct {
-		manager   *plugin.Manager
-		client    *http.Client
-		url       string
-		installed []*plugin.Installed
+		manager    *plugin.Manager
+		client     *http.Client
+		url        string
+		installed  []*plugin.Installed
+		generation uint64
 	}
 	setup, err := a.invokeOnMain(ctx, func() (any, error) {
 		mgr := a.pluginManagerForControl()
@@ -3098,7 +3099,7 @@ func (a *App) ctlPluginUpdate(ctx context.Context, raw []byte) (any, error) {
 		if url == "" {
 			url = defaultPluginRegistryURL
 		}
-		return source{mgr, a.pluginHTTPClient(60 * time.Second), url, installed}, err
+		return source{mgr, a.pluginHTTPClient(60 * time.Second), url, installed, a.pluginsUI.registryGeneration}, err
 	})
 	if err != nil {
 		return nil, err
@@ -3161,7 +3162,7 @@ func (a *App) ctlPluginUpdate(ctx context.Context, raw []byte) (any, error) {
 			results = append(results, item)
 			continue
 		}
-		item, err = a.applyControlPluginUpdate(ctx, src.manager, src.client, listing, item, p.Allow)
+		item, err = a.applyControlPluginUpdate(ctx, src.manager, src.client, listing, item, p.Allow, src.generation)
 		if err != nil {
 			if id != "" {
 				return nil, err
@@ -3187,13 +3188,16 @@ func (a *App) ctlPluginUpdate(ctx context.Context, raw []byte) (any, error) {
 	}, nil
 }
 
-func (a *App) applyControlPluginUpdate(ctx context.Context, mgr *plugin.Manager, client *http.Client, listing plugin.Listing, item pluginUpdateItem, allow []plugin.Permission) (pluginUpdateItem, error) {
+func (a *App) applyControlPluginUpdate(ctx context.Context, mgr *plugin.Manager, client *http.Client, listing plugin.Listing, item pluginUpdateItem, allow []plugin.Permission, generation uint64) (pluginUpdateItem, error) {
 	_, staged, err := mgr.PrepareDownload(ctx, client, listing)
 	if err != nil {
 		return item, err
 	}
 	defer staged.Discard()
 	out, err := a.invokeOnMain(ctx, func() (any, error) {
+		if generation != a.pluginsUI.registryGeneration {
+			return nil, errors.New("plugin registry changed; retry the update")
+		}
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
